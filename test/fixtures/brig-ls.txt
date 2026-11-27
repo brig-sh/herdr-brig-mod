@@ -1,0 +1,5 @@
+REF         SANDBOX          STATE      WORKSPACE
+-           brig-old-test    stopped    
+claude-code brig-claude-code running    /Users/you/.brig/homes/brig-claude-code
+herdr@viaspike2 brig-herdr-viaspike2 running    /Users/you/.brig/homes/brig-herdr-viaspike2
+herdr@tuibox brig-herdr-tuibox stopped    /Users/you/.brig/homes/brig-herdr-tuibox

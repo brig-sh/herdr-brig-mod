@@ -1,0 +1,6 @@
+{
+  "global": {
+    "ctrl-b m": "mod.open:brig-new",
+    "ctrl-b shift-m": "mod.open:brig-remove"
+  }
+}

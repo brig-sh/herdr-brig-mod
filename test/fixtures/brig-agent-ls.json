@@ -1,0 +1,79 @@
+{
+  "apiVersion": "brig.sh/v1alpha1",
+  "kind": "AgentList",
+  "data": [
+    {
+      "name": "claude-code",
+      "aliases": [
+        "claude"
+      ],
+      "kind": "agent",
+      "image": "ghcr.io/brig-sh/claude-code-stock:root",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": false
+    },
+    {
+      "name": "claude-desktop",
+      "aliases": [
+        "desktop"
+      ],
+      "kind": "gui",
+      "image": "ghcr.io/brig-sh/claude-desktop:aarch64",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": true
+    },
+    {
+      "name": "codex",
+      "kind": "agent",
+      "image": "ghcr.io/brig-sh/codex-stock:root",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": false
+    },
+    {
+      "name": "cursor",
+      "kind": "agent",
+      "image": "ghcr.io/brig-sh/cursor:latest",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": true,
+      "reserved": false
+    },
+    {
+      "name": "herdr",
+      "aliases": [
+        "herd"
+      ],
+      "kind": "agent",
+      "image": "ghcr.io/brig-sh/herdr-stock:latest",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": false
+    },
+    {
+      "name": "herdr-team",
+      "kind": "agent",
+      "image": "ghcr.io/brig-sh/herdr-stock:latest",
+      "builtIn": false,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": false,
+      "file": "/home/you/.config/brig/herdr-team.yaml"
+    },
+    {
+      "name": "ubuntu",
+      "kind": "shell",
+      "image": "docker.io/library/ubuntu:latest",
+      "builtIn": true,
+      "overridesBuiltIn": false,
+      "unpublished": false,
+      "reserved": false
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+devwork         Claude, and git over HTTPS to one GitHub org, through the broker
+readonly        
+                bound to: herdr
+team-dev        Claude, git to the team org, and gh through the broker
+                bound to: herdr-team, claude-code
+cloud-ro   

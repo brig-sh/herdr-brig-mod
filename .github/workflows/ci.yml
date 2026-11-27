@@ -1,0 +1,25 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax (bash 3.2)
+        run: |
+          /bin/bash -n mods/brig-new/brig-sandbox
+          /bin/bash -n test/run.sh
+      - name: Tests (macOS bash 3.2)
+        run: /bin/bash test/run.sh
+      - name: Tests (bash 5)
+        run: |
+          brew install bash
+          "$(brew --prefix)/bin/bash" test/run.sh

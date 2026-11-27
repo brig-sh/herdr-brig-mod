@@ -1,0 +1,613 @@
+#!/usr/bin/env bash
+# brig-sandbox: the Brig side of the brig-new and brig-remove Herdr app mods.
+#
+# Ported from herdr-brig (github.com/brig-sh/herdr-brig), whose prompts these
+# mods turn into dialogs. Every answer arrives as argv, never on stdin. Output
+# is data, one item per line, tab-separated; a failure exits nonzero with one
+# plain sentence on stderr, which the dialog shows.
+#
+# Each mod ships an identical copy of this file, so a mod renamed or cloned
+# by its installer still finds its own. Edit mods/brig-new/brig-sandbox and
+# run script/sync-helper.
+#
+# bash 3.2 (macOS): no associative arrays, mapfile or read -i. No jq.
+set -euo pipefail
+
+# A mod's programs do not get your login shell's PATH. Appended, not
+# prepended, so a PATH that already finds brig and hc keeps its choice.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+
+# Brig profile names cannot contain '+' or '@'. Any profile will do: hc
+# copies itself into the guest, so nothing herdr-specific is needed there.
+PROFILE_RE='^[a-z0-9][a-z0-9-]*$'
+NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
+
+# This file, as an absolute path but with links kept: the mods run it as
+# <app home>/mods/<mod>/brig-sandbox, and that app home matters below.
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+usage() {
+	echo "usage: brig-sandbox profiles | policies <profile> | check-dir <dir> | list | start create <profile> <name> <dir|-> [<policy>] | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
+	exit 2
+}
+
+# brig prints a warning for every unusable profile on stderr; keep stderr for
+# real failures by filtering that one block.
+brigq() { brig "$@" 2> >(grep -v -e 'ignoring .* unusable profile' -e '^brig:   /' >&2); }
+
+valid_profile() { [[ "$1" =~ $PROFILE_RE ]] || die "\"$1\" isn't a valid Brig profile name."; }
+valid_name() { [[ "$1" =~ $NAME_RE ]] || die "Enter a sandbox name of up to 31 lowercase letters, digits, or hyphens that starts with a letter or digit."; }
+
+# --- profiles and policies ---------------------------------------------------
+
+cmd_profiles() {
+	local out
+	# No jq: each { starts a profile's object (they hold no nested objects).
+	# Skipped: an unpublished profile has no image to run, and a gui one
+	# runs in a window with no shell for hc to reach.
+	out=$(brigq agent ls --json | tr -d '\n' | tr '{' '\n' | awk '
+		function str(k) { return match($0, "\"" k "\": *\"[^\"]*\"") ? substr($0, RSTART, RLENGTH) : "" }
+		{
+			n = str("name"); sub(/^"name": *"/, "", n); sub(/"$/, "", n)
+			if (n == "" || str("kind") ~ /"gui"$/ || $0 ~ /"unpublished": *true/) next
+			print n
+		}' | grep -E "$PROFILE_RE" || true)
+	[ -n "$out" ] || die "Brig has no profile it can run. To see your profiles, run brig agent ls. To get one, update Brig."
+	printf '%s\n' "$out"
+}
+
+# Policy names, one per line. In `brig policy ls` a policy's line starts with
+# its name; "bound to:" lines are indented.
+policy_names() {
+	brigq policy ls | awk '/^[^ ]/ { print $1 }'
+}
+
+# Prints name<TAB>1 for a policy bound to every run of <profile>, name<TAB>0
+# for the others.
+cmd_policies() {
+	valid_profile "$1"
+	brigq policy ls | awk -v prof="$1" '
+		function flush() { if (cur != "") print cur "\t" (bound ? 1 : 0) }
+		/^[^ ]/ { flush(); cur = $1; bound = 0; next }
+		/^ +bound to: / {
+			sub(/^ +bound to: /, ""); n = split($0, b, /, /)
+			for (i = 1; i <= n; i++) if (b[i] == prof) bound = 1
+		}
+		END { flush() }'
+}
+
+# --- folders -----------------------------------------------------------------
+
+# The canonical path of an existing <path>: symlinks resolved and, on a
+# case-insensitive disk (macOS's default), the case as stored, so that
+# /USERS/YOU/.SSH compares as /Users/you/.ssh. pwd -P keeps the case typed.
+canon() {
+	if command -v realpath >/dev/null; then
+		realpath "$1" 2>/dev/null && return 0
+	fi
+	if [ -d "$1" ]; then (cd "$1" && pwd -P); else (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$1")"); fi
+}
+
+# Lowercase, for comparisons that must hold on a case-insensitive disk.
+# Refusing a little more on a case-sensitive one is harmless.
+lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Succeeds when folder <a> is <b>, inside it, or holds it, ignoring case.
+overlaps() {
+	local a b
+	a=$(lc "$1"); b=$(lc "$2")
+	case "$a/" in "$b"/*) return 0 ;; esac
+	case "$b/" in "$a"/*) return 0 ;; esac
+	return 1
+}
+
+# Links followed while resolving one path before giving up and refusing
+# every mount: a loop, or a chain too long to trust.
+LINK_HOPS=40
+
+# Resolves the absolute <path> one component at a time, the way the system
+# does, and prints the folder holding every symlink it passes through, in
+# the path or at its end, since a guest that could rewrite any of those links
+# could redirect what the path leads to. Then prints "=<resolved path>".
+# Prints "!" instead when it cannot finish.
+resolve_links() {
+	local rest="${1#/}" cur="" comp tgt hops=0
+	while [ -n "$rest" ]; do
+		comp="${rest%%/*}"
+		if [ "$comp" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+		case "$comp" in
+		"" | .) continue ;;
+		..) cur="${cur%/*}"; continue ;;
+		esac
+		if [ -L "$cur/$comp" ]; then
+			hops=$((hops + 1))
+			[ "$hops" -le "$LINK_HOPS" ] || { echo '!'; return 0; }
+			printf '%s\n' "${cur:-/}"
+			tgt=$(readlink "$cur/$comp") || { echo '!'; return 0; }
+			case "$tgt" in /*) cur="" ;; esac
+			rest="${tgt#/}${rest:+/$rest}"
+		else
+			cur="$cur/$comp"
+		fi
+	done
+	printf '=%s\n' "${cur:-/}"
+}
+
+# The folders a symlink <link> (an absolute path) leads to: the folder of
+# every link on the way (see resolve_links), then the final target when that
+# is a folder, else the folder holding the final file. A target that does not
+# exist yet is refused as written, since it may later; when not even its
+# folder exists there is nothing real to compare, so every mount is refused.
+link_dir() {
+	local out final
+	out=$(resolve_links "$1")
+	case "$out" in *'!'*) echo '!'; return 0 ;; esac
+	printf '%s\n' "$out" | sed '/^=/d'
+	final=$(printf '%s\n' "$out" | sed -n 's/^=//p')
+	if [ -d "$final" ]; then
+		printf '%s\n' "$final"
+	elif [ -e "$final" ]; then
+		dirname "$final"
+	elif [ -d "$(dirname "$final")" ]; then
+		printf '%s\n' "$final"
+	else
+		echo '!'
+	fi
+}
+
+# How many linked folders deep walk_links follows before it gives up and
+# refuses every mount. A loop ends earlier, at a folder already walked.
+LINK_DEPTH=8
+WALKED=""
+
+# Prints the folder of every symlink under <dir>, following linked folders.
+# Prints "!" when it cannot finish (too deep, or find failed): the caller
+# then refuses, since an unchecked link might lead anywhere.
+walk_links() {
+	local dir="$1" depth="$2" phys links l
+	[ "$depth" -le "$LINK_DEPTH" ] || { echo '!'; return 0; }
+	phys=$(canon "$dir") && [ -n "$phys" ] || { echo '!'; return 0; }
+	case "$WALKED" in *"
+$phys
+"*) return 0 ;; esac
+	WALKED="$WALKED
+$phys
+"
+	links=$(find "$dir/" -type l 2>/dev/null) || { echo '!'; return 0; }
+	while IFS= read -r l; do
+		[ -n "$l" ] || continue
+		# A name with a newline in it arrives in pieces that are not links:
+		# refuse rather than check something else.
+		[ -L "$l" ] || { echo '!'; return 0; }
+		link_dir "$l"
+		[ ! -d "$l" ] || walk_links "$l" $((depth + 1))
+	done <<EOF
+$links
+EOF
+}
+
+# Every folder the Herdr app may load mod code from: its home, this file's
+# folder, each mod (dot-named ones too), and the target of every symlink in
+# a mod, files included, through linked folders. One per line; "!" when the
+# walk could not finish.
+#
+# The app's home is HERDR_APP_HOME or ~/.config/herdr-app, and also the one
+# this file runs from: the mods run it as <app home>/mods/<mod>/brig-sandbox,
+# whatever the environment says.
+mod_code_dirs() {
+	local app m
+	canon "$(dirname "$SELF")"
+	for app in "${HERDR_APP_HOME:-$HOME/.config/herdr-app}" "$(dirname "$(dirname "$(dirname "$SELF")")")"; do
+		[ -d "$app/mods" ] || continue
+		canon "$app"
+		for m in "$app"/mods/* "$app"/mods/.[!.]* "$app"/mods/..?*; do
+			if [ -L "$m" ]; then
+				link_dir "$m"
+			elif [ -d "$m" ]; then
+				canon "$m"
+			else
+				continue
+			fi
+			[ ! -d "$m" ] || walk_links "$m" 0
+		done
+	done
+}
+
+# Succeeds when <dir>, a physical path, may be mounted read-write into a
+# sandbox. A guest can write anything it is given, so refused are the places
+# where a written file becomes code or configuration the host runs:
+#   - the root, your home and any directory above it, which hold all of these;
+#   - every top-level dot directory in your home (.ssh, .config, .local,
+#     .claude, .kube, .docker, ...) and ~/Library, by pattern, not by name;
+#   - a directory on PATH, inside one, or holding one;
+#   - the system and code locations a PATH may lack: a mod's process gets a
+#     reduced PATH, and reading the login shell's would run its startup files;
+#   - the Herdr app's home and the folder every mod in it runs from. A mod
+#     linked from a checkout runs from that checkout, and the app reloads a
+#     changed mod at once, so a guest that could write it would run code on
+#     the host. This file's own folder is one of them.
+#
+# Every comparison ignores case: on macOS's default disk /USERS/YOU/.SSH is
+# your ~/.ssh.
+mountable() {
+	local d="$1" home p dl hl
+	home=$(canon "$HOME")
+	[ "$d" != / ] || return 1
+	dl=$(lc "$d"); hl=$(lc "$home")
+	case "$hl/" in "$dl"/*) return 1 ;; esac
+	case "$dl/" in "$hl"/.*/* | "$hl"/library/*) return 1 ;; esac
+	for p in /usr /etc /opt /bin /sbin /System /Library /Applications /private/etc \
+		"$home/bin" "$home/go" "$home/Applications"; do
+		! overlaps "$d" "$p" || return 1
+	done
+	while IFS= read -r p; do
+		[ -n "$p" ] || continue
+		if [ "$p" = '!' ]; then
+			REFUSAL="Can't mount $d: some symlinks in the Herdr app's mods are too deep, unreadable, or broken, so their targets can't be checked."
+			return 1
+		fi
+		if overlaps "$d" "$p"; then
+			REFUSAL="Can't mount $d: the Herdr app runs mod code from $p, so a sandbox that can write there can run code on this computer. Install the mods as copies, or use a separate clone."
+			return 1
+		fi
+	done <<EOF
+$(mod_code_dirs)
+EOF
+	local IFS=:
+	for p in $PATH; do
+		case "$p" in /*) ;; *) continue ;; esac
+		# Compare the canonical path when it can be resolved, the path as
+		# given when it cannot (a directory you may not enter is still refused).
+		[ ! -e "$p" ] || p=$(canon "$p" || printf '%s' "$p")
+		! overlaps "$d" "$p" || return 1
+	done
+	return 0
+}
+
+# Prints the physical path of <dir>, then on a second line "worktree" when it
+# is a linked worktree or submodule (its .git is a file pointing into another
+# repository's .git, which the guest cannot see, so git will not work there),
+# or "git" when it holds a .git folder, which the guest can then write: git on
+# the host runs the hooks and programs named there.
+cmd_check_dir() {
+	local dir="$1"
+	case "$dir" in *"
+"*) die "Can't mount a folder whose name contains a line break." ;; esac
+	[ -d "$dir" ] || die "$dir isn't a folder."
+	dir=$(canon "$dir")
+	REFUSAL="Can't mount $dir: it is, contains, or is inside a folder with your keys, configuration, or programs."
+	# mountable replaces REFUSAL when it has a more specific reason.
+	mountable "$dir" || die "$REFUSAL"
+	printf '%s\n' "$dir"
+	if [ -f "$dir/.git" ]; then echo worktree; elif [ -d "$dir/.git" ]; then echo git; fi
+}
+
+# --- jobs and their progress -------------------------------------------------
+#
+# create and remove take seconds to minutes. The dialog starts them detached
+# (start), so closing it cannot stop one half way, and follows a progress
+# file, one TAB-separated line per event, after job<TAB><create|remove> and
+# pid<TAB><the job's process>:
+#   step<TAB><text>    done<TAB><machine><TAB><folder>
+#   removed            error<TAB><sentence>
+# A job whose process is gone without a last line (killed, or the computer
+# restarted) reads as an error, so it never blocks its name or a dialog.
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/brig-sandbox"
+
+valid_ref() {
+	local p="${1%%@*}" n="${1#*@}"
+	[ "$1" = "$p@$n" ] && [[ "$p" =~ $PROFILE_RE ]] && [[ "$n" =~ $NAME_RE ]] ||
+		die "\"$1\" isn't a sandbox reference. Use the form profile@name, for example claude-code@api."
+}
+
+status_file() { printf '%s/%s.status' "$STATE_DIR" "$1"; }
+
+DEAD_LINE="error	The job stopped before it finished, because it was killed or the computer restarted. To see what it left, run brig ls and hc machine ls."
+
+# The last line of <ref>'s job, or DEAD_LINE for a job whose process is gone
+# without ending its file. Nothing when there is no job.
+last_line() {
+	local f line pid
+	f=$(status_file "$1")
+	[ -f "$f" ] || return 0
+	line=$(tail -n 1 "$f")
+	case "$line" in done* | removed* | error*) printf '%s\n' "$line"; return 0 ;; esac
+	pid=$(sed -n 's/^pid	//p' "$f" | head -1)
+	if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+		printf '%s\n' "$DEAD_LINE"
+	else
+		printf '%s\n' "$line"
+	fi
+}
+
+# Succeeds while <ref> has a live job that has not ended.
+in_flight() {
+	case "$(last_line "$1")" in "" | done* | removed* | error*) return 1 ;; esac
+	return 0
+}
+
+JOB_FILE=""
+emit() { printf '%s\n' "$1" >>"$JOB_FILE"; }
+step() { emit "step	$1"; }
+
+# A job that dies on an unexpected error must still end its file, or the
+# dialog would wait for it forever.
+job_exit() {
+	local line
+	line=$(tail -n 1 "$JOB_FILE" 2>/dev/null || true)
+	case "$line" in done* | removed* | error*) ;; *) emit "error	The job stopped unexpectedly. To see what it left, run brig ls and hc machine ls." ;; esac
+}
+
+# Starts `<self> <job> <args>` with no terminal, outside the caller's process
+# group where the system allows, and returns at once.
+detach() {
+	if command -v setsid >/dev/null; then
+		setsid /bin/bash "$SELF" "$@" </dev/null >/dev/null 2>&1 &
+	elif [ -x /usr/bin/perl ]; then
+		/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/bash "$SELF" "$@" </dev/null >/dev/null 2>&1 &
+	else
+		nohup /bin/bash "$SELF" "$@" </dev/null >/dev/null 2>&1 &
+	fi
+}
+
+# Succeeds (0) when brig lists <ref> as a sandbox, in any state; 1 when it
+# does not; 2 when brig ls fails, which callers treat as "may be there".
+sandbox_exists() {
+	local out
+	out=$(brigq ls 2>/dev/null) || return 2
+	printf '%s\n' "$out" | awk -v r="$1" 'NR > 1 && $1 == r { found = 1 } END { exit !found }'
+}
+
+# Runs <command> and kills it after <secs> seconds, where perl is there to
+# do it. A hung brig run or hc machine add must not hold a job forever.
+with_timeout() {
+	local secs="$1"; shift
+	if [ -x /usr/bin/perl ]; then
+		/usr/bin/perl -e '$t = shift; alarm $t; exec @ARGV or exit 127' "$secs" "$@"
+	else
+		"$@"
+	fi
+}
+
+# Succeeds when hc already has a machine called <name>.
+machine_exists() {
+	hc machine ls --json 2>/dev/null | grep -q "\"name\":\"$1\""
+}
+
+# Removes every policy bound to the one session <profile>@<name>, so a later
+# sandbox with the same name does not inherit it. Detaching one that is not
+# bound only prints a note.
+unbind_policies() {
+	local p
+	for p in $(policy_names); do
+		brigq policy detach "$p" "$1" -n "$2" >/dev/null 2>&1 || true
+	done
+}
+
+cmd_start() {
+	local job="${1:-}"; shift || true
+	case "$job" in
+	create)
+		[ $# -eq 3 ] || [ $# -eq 4 ] || usage
+		local profile="$1" name="$2" dir="$3" policy="${4:-}"
+		valid_profile "$profile"
+		valid_name "$name"
+		[ "$dir" = - ] || dir=$(cmd_check_dir "$dir" | head -1)
+		if [ -n "$policy" ]; then
+			policy_names | grep -qxF -- "$policy" || die "Brig has no policy named $policy."
+		fi
+		local ref="$profile@$name"
+		in_flight "$ref" && die "A job is already creating or removing $ref."
+		local rc=0
+		sandbox_exists "$ref" || rc=$?
+		[ "$rc" != 0 ] || die "Brig already has a sandbox named $ref. Choose another name, or remove that sandbox first."
+		[ "$rc" != 2 ] || die "Can't list Brig sandboxes because brig ls failed, so $ref might already exist. Nothing was created."
+		machine_exists "$name" && die "Herdr already has a machine named $name. Choose another name."
+		mkdir -p "$STATE_DIR"
+		printf 'job\tcreate\n' >"$(status_file "$ref")"
+		detach create "$profile" "$name" "$dir" ${policy:+"$policy"}
+		printf 'pid\t%s\n' "$!" >>"$(status_file "$ref")"
+		echo "$ref"
+		;;
+	remove)
+		[ $# -eq 2 ] || usage
+		valid_ref "$1"
+		valid_name "$2"
+		in_flight "$1" && die "A job is already creating or removing $1."
+		mkdir -p "$STATE_DIR"
+		printf 'job\tremove\n' >"$(status_file "$1")"
+		detach remove "$1" "$2"
+		printf 'pid\t%s\n' "$!" >>"$(status_file "$1")"
+		echo "$1"
+		;;
+	*) usage ;;
+	esac
+}
+
+# The create job. Leaves nothing half made: any failure removes what it made.
+job_create() {
+	local profile="$1" name="$2" dir="$3" policy="${4:-}" ref="$1@$2"
+	mkdir -p "$STATE_DIR"
+	JOB_FILE=$(status_file "$ref")
+	trap job_exit EXIT
+
+
+	# The binding is per session: brig keys it on the sandbox name. Check
+	# before anything is created that the routes of every bound policy can
+	# apply together.
+	if [ -n "$policy" ]; then
+		step "Binding policy $policy"
+		if ! brigq policy attach "$policy" "$profile" -n "$name" >/dev/null; then
+			emit "error	Can't bind policy $policy because brig policy attach failed."
+			return 0
+		fi
+		if ! brigq policy check "$profile" -n "$name" >/dev/null 2>&1; then
+			brigq policy detach "$policy" "$profile" -n "$name" >/dev/null 2>&1 || true
+			emit "error	Policy $policy conflicts with the policies bound to $profile. For details, run brig policy check $profile -n $name."
+			return 0
+		fi
+	fi
+
+	step "Booting $ref"
+	# Checked again as the last thing before brig run: the folder may have
+	# changed since start checked it. On a refusal, undo the binding.
+	if [ "$dir" != - ]; then
+		local checked
+		if ! checked=$(cmd_check_dir "$dir" 2>&1 | head -1) || [ "$checked" != "$dir" ]; then
+			unbind_policies "$profile" "$name"
+			emit "error	$checked"
+			return 0
+		fi
+	fi
+	local folder=/root ok=1
+	if [ "$dir" = - ]; then
+		with_timeout "${BRIG_SANDBOX_RUN_TIMEOUT:-600}" brig run -d --no-project "$ref" >/dev/null 2>&1 || ok=0
+	else
+		with_timeout "${BRIG_SANDBOX_RUN_TIMEOUT:-600}" brig run -d "$ref" "$dir" >/dev/null 2>&1 || ok=0
+		folder="/work/$(basename "$dir")"
+	fi
+	if [ "$ok" = 0 ]; then
+		# brig run may have made the sandbox before it failed.
+		undo_create "$profile" "$name" "brig run failed for $ref"
+		return 0
+	fi
+
+	# Not --temp: the app leaves temp machines out.
+	step "Adding machine $name"
+	if ! with_timeout "${BRIG_SANDBOX_ADD_TIMEOUT:-300}" hc machine add --via "brig -q exec $ref -- sh -c" --name "$name" --install --json </dev/null >/dev/null 2>&1; then
+		undo_create "$profile" "$name" "hc couldn't add $ref as a machine"
+		return 0
+	fi
+	emit "done	$name	$folder"
+}
+
+# Undoes a create that failed with <why>: forgets the machine if hc added it
+# (it would reconnect and boot the sandbox again), removes the sandbox if it
+# is there, and drops its policy bindings. Says what is left, if anything.
+undo_create() {
+	local profile="$1" name="$2" why="$3" ref="$1@$2" rc=0
+	! machine_exists "$name" || hc machine rm "$name" >/dev/null 2>&1 || true
+	sandbox_exists "$ref" || rc=$?
+	if [ "$rc" != 1 ] && ! remove_sandbox "$ref"; then
+		emit "error	$why, and $ref still exists or brig ls failed. To remove it, run brig rm $ref."
+		return 0
+	fi
+	unbind_policies "$profile" "$name"
+	if [ "$rc" = 1 ]; then emit "error	$why. Nothing was left behind."; else emit "error	$why. The sandbox was removed."; fi
+}
+
+# Prints machine<TAB>ref for each hc machine this created: one reached with
+# --via 'brig -q exec <profile>@<name> -- sh -c'. hc may know it by
+# another name (hc machine rename), so both are given.
+cmd_list() {
+	hc machine ls --json | tr -d '\n' |
+		sed -e 's/^{"machines":\[//' -e 's/\]}$//' -e 's/},{/}\
+{/g' |
+		sed -n 's/.*"name":"\([^"]*\)".*"target":"brig -q exec \([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*\) -- sh -c".*"via":true.*/\1	\2/p'
+}
+
+# Succeeds while any `brig exec <ref>` runs, as started by an hc connection.
+# Waits up to $BRIG_SANDBOX_EXEC_WAIT_TRIES half seconds for none to remain.
+wait_for_execs() {
+	local i=0 tries="${BRIG_SANDBOX_EXEC_WAIT_TRIES:-60}"
+	# Anchored: only a process that is brig itself, not a shell whose command
+	# line mentions it.
+	while pgrep -f "^([^ ]*/)?brig( -q)? exec $1( |\$)" >/dev/null; do
+		i=$((i + 1))
+		[ "$i" -lt "$tries" ] || return 1
+		sleep 0.5
+	done
+	return 0
+}
+
+# The remove job. Order matters: hc reconnects to a machine it knows, and
+# the reconnect's brig exec boots the sandbox again. Forgetting the machine
+# first stops that.
+job_remove() {
+	local ref="$1" machine="$2" profile="${1%%@*}" name="${1#*@}"
+	mkdir -p "$STATE_DIR"
+	JOB_FILE=$(status_file "$ref")
+	trap job_exit EXIT
+
+	step "Removing machine $machine from Herdr"
+	if ! hc machine rm "$machine" >/dev/null 2>&1 && machine_exists "$machine"; then
+		emit "error	hc couldn't remove machine $machine. Nothing was removed."
+		return 0
+	fi
+
+	if ! remove_sandbox "$ref"; then
+		emit "error	$ref is still listed after 5 removal attempts, or brig ls failed. To remove it, run brig rm $ref."
+		return 0
+	fi
+	unbind_policies "$profile" "$name"
+	emit removed
+}
+
+# Removes <ref> and makes sure it stays gone. A brig exec that started before
+# the machine was forgotten boots the sandbox again if it reaches brig after
+# brig rm: wait for those to end, remove it, watch brig ls, and remove it
+# again if it came back, up to 5 times. A failing brig ls counts as "still
+# there". Succeeds when it is gone.
+remove_sandbox() {
+	local ref="$1" try i rc watch="${BRIG_SANDBOX_WATCH_SECS:-15}"
+	for try in 1 2 3 4 5; do
+		wait_for_execs "$ref" || true
+		step "Removing $ref"
+		brigq rm "$ref" >/dev/null 2>&1 || true
+		for ((i = 0; i <= watch; i++)); do
+			[ "$i" -eq 0 ] || sleep 1
+			rc=0; sandbox_exists "$ref" || rc=$?
+			[ "$rc" = 1 ] || continue 2
+		done
+		return 0
+	done
+	return 1
+}
+
+cmd_progress() {
+	local f ref
+	if [ $# -eq 1 ]; then
+		valid_ref "$1"
+		last_line "$1"
+		return 0
+	fi
+	[ -d "$STATE_DIR" ] || return 0
+	for f in "$STATE_DIR"/*.status; do
+		[ -f "$f" ] || continue
+		ref=$(basename "$f" .status)
+		printf '%s\t%s\t%s\n' "$ref" "$(sed -n '1s/^job\t//p' "$f")" "$(last_line "$ref")"
+	done
+}
+
+cmd_ack() {
+	valid_ref "$1"
+	rm -f "$(status_file "$1")"
+}
+
+# -----------------------------------------------------------------------------
+
+[ $# -ge 1 ] || usage
+sub=$1; shift
+case "$sub" in
+profiles) [ $# -eq 0 ] || usage; cmd_profiles ;;
+policies) [ $# -eq 1 ] || usage; cmd_policies "$1" ;;
+check-dir) [ $# -eq 1 ] || usage; cmd_check_dir "$1" ;;
+start) cmd_start "$@" ;;
+progress) [ $# -le 1 ] || usage; cmd_progress "$@" ;;
+ack) [ $# -eq 1 ] || usage; cmd_ack "$1" ;;
+# Jobs, run by start; arguments were validated there and are checked again.
+create)
+	[ $# -eq 3 ] || [ $# -eq 4 ] || usage
+	valid_profile "$1"; valid_name "$2"
+	job_create "$@"
+	;;
+remove)
+	[ $# -eq 2 ] || usage
+	valid_ref "$1"; valid_name "$2"
+	job_remove "$@"
+	;;
+list) [ $# -eq 0 ] || usage; cmd_list ;;
+*) usage ;;
+esac

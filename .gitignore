@@ -1,0 +1,7 @@
+# Written into a mod folder by the Herdr app while it is linked there.
+*.d.ts
+jsconfig.json
+# Plan execution scratch.
+.superpowers/
+# Design notes kept out of the repo.
+docs/superpowers/
