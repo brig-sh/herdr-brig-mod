@@ -1,0 +1,33 @@
+{
+  "apiVersion": "brig.sh/v1alpha1",
+  "kind": "Plan",
+  "data": {
+    "profile": "demo-tool",
+    "sandbox": "brig--dev.api-0123456789abcdef0123",
+    "target": {
+      "name": "dev",
+      "brigfile": "ROOT/Brigfile",
+      "root": "ROOT",
+      "profile": {
+        "alias": "tool",
+        "source": "file:.brig/tool.yaml"
+      },
+      "policies": [
+        {
+          "name": "demo-egress",
+          "from": "brigfile egress (file:.brig/egress.yaml)"
+        }
+      ],
+      "args": [
+        "scripts/dev.sh",
+        "--with \"db\""
+      ]
+    },
+    "project": {
+      "host": "ROOT",
+      "guest": "/work/api",
+      "mode": "read-write"
+    },
+    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+}

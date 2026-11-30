@@ -29,6 +29,17 @@ label and its control:
 - *Start*: two chips, the profile's program (its `binary`, from
   `agent <profile>`, chosen by default) and "shell". Hidden for a profile of
   `kind: shell`, which always opens a shell. Changing the profile resets it.
+- With a folder whose top holds a `Brigfile` (and a Brig whose `brig sh`
+  takes `--target`): a *Use* row, chips "Brigfile target" (chosen) and
+  "profile"; then *Target* chips, the default first and marked
+  "(default)", in place of *Profile*, *Policy* and *Start*. A `dim` line says
+  the target sets the profile, policies and size. The button reads
+  **Review plan**. With an older Brig, a `working` line says to update it.
+- Review (a target): a `muted` sentence that the session asks to run as
+  shown, then the plan in a 280px scroll box (`border` outline, `background`
+  fill, Menlo 11px, one line per row), a *Start* row (the profile's program
+  and the target's arguments, or "shell"), and **Back** and
+  **Approve and create**. Enter does nothing there.
 - A footer: "↵ create · esc close" in 11px `dim` on the left, a **Create**
   button (`solid` fill, `solid_foreground` text; `raised`/`dim` when
   disabled) on the right.
@@ -68,15 +79,24 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
   `exec("/bin/bash", [appHome()/mods/<self>/brig-sandbox, ...args])`.
   Subcommands: `profiles`, `policies <profile>` (`name\tbound`), `agent <profile>`
   (`binary`, then `kind`),
-  `check-dir <dir>` (physical path, then `worktree` or `git`), `list`
-  (`machine\tref`), `start create <profile> <name> <dir|-> [<policy>]`,
-  `start remove <ref> <machine>`, `progress [<ref>]`, `ack <ref>`.
+  `check-dir <dir>` (physical path, then `worktree` or `git`), `targets <dir>`
+  (`name\t1` for the default, first, then `name\t0`; nothing without a
+  Brigfile), `target-plan <dir> <target> <name>` (digest, sandbox, binary,
+  kind, the plan as one line of JSON, then the plan text), `list`
+  (`machine\tref\tlabel`), `start create <profile> <name> <dir|-> [<policy>]`,
+  `start create-target <dir> <target> <name> <digest> <argv-json|->`,
+  `start remove <ref> <machine>`, `progress [<ref>]`, `ack <ref>`. A
+  target's session is the job `+target@<name>`.
 - `start` validates, then starts the job under `setsid` (or perl's) and
   returns. The job writes `job\t<kind>`, then `step\t…` lines and ends with
-  `done\t<machine>\t<folder>`, `removed` or `error\t<reason>`, in
+  `done\t<machine>\t<folder>` (a target's adds `\t<argv-json|->`), `removed` or `error\t<reason>`, in
   `$XDG_STATE_HOME/brig-sandbox/<ref>.status`.
 - Create: `brig policy attach` + `brig policy check`, `brig run -d`,
   `hc machine add --via 'brig -q exec <ref> -- sh -c' --name <name> --install`.
+  A target: `brig run -d --target <t> --session <name> -f <dir>/Brigfile --json --approve <digest>`,
+  `hc machine add --via 'brig -q exec --target <t> --session <name> -f <dir>/Brigfile -- sh -c'`;
+  the plan comes from the same `brig run` line with an all-zero digest, which
+  exits 8, prints the plan on stderr and names the real digest.
   Remove: `hc machine rm`, then `brig rm` with a wait for `brig exec`
   processes and a 15 s watch of `brig ls`, up to 5 times, then
   `brig policy detach`.
@@ -99,6 +119,9 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
 - Guard `init` with `checking()` so `herdr-app check` never runs Brig.
 - `hc` refuses a machine name that starts with `t` and a digit (a terminal's
   id).
+- `brig exec --target` never boots a session: a stopped one can't connect.
+- Never approve for the user: the dialog shows Brig's plan and boots only
+  on a click on **Approve and create**, with the digest that plan named.
 - Claude Code says "Not logged in" when the `claude-credentials` secret has
   expired: `brig secret import <profile>`.
 

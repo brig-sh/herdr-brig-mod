@@ -5,7 +5,9 @@ microVM, and manage them all from the [Herdr](https://herdr.dev) desktop app.
 
 One key opens a dialog that creates a sandbox for a project, adds it to Herdr
 as a machine, and opens a space on it in the project, running the profile's
-agent or a shell.
+agent or a shell. For a project with a
+[Brigfile](https://github.com/brig-sh/brig/blob/main/docs/brigfile.md), it
+offers the project's targets instead, and boots one once you approve its plan.
 Another key removes a sandbox. The agent reaches only the host folders and
 credentials Brig names for it: the project you mount, its guest home, and the
 logins you forward.
@@ -19,7 +21,9 @@ terminal app; the two work side by side.
 
 - macOS (Apple Silicon) or Linux with KVM.
 - [Brig](https://github.com/brig-sh/brig) with at least one profile:
-  `brig agent ls` lists them.
+  `brig agent ls` lists them. Brigfile targets need a Brig whose `brig sh`
+  takes `--target` ([brig#720](https://github.com/brig-sh/brig/issues/720));
+  with an older one, the dialog says so and offers the profiles.
 - The Herdr app, with herdr-core (`hc`) 0.1.22 or later.
 
 ## What it runs
@@ -27,14 +31,16 @@ terminal app; the two work side by side.
 Before you add it, know that both mods run programs on your computer and read
 nothing outside their own folder except what those programs print:
 
-- `brig` (`agent ls --json`, `agent show --json`, `policy ls|attach|check|detach`, `run -d`, `ls`, `rm`),
+- `brig` (`agent ls --json`, `agent show --json`, `policy ls|attach|check|detach`, `run -d`, `ls`, `rm`;
+  for a Brigfile, `sh --help`, `target ls`, `plan --target` and `run`/`rm --target`),
 - `hc` (`machine ls|add|rm`; `add` copies `hc` into the guest),
 - `pgrep`, to wait for a `brig exec` to end before removing a sandbox,
 - `setsid` or `perl`, to start a create or remove that outlives the dialog.
 
 Progress of a create or remove is kept in
-`~/.local/state/brig-sandbox/<profile>@<name>.status` (or under
-`$XDG_STATE_HOME`) until the dialog has shown how it ended.
+`~/.local/state/brig-sandbox/<profile>@<name>.status`, or
+`+target@<name>.status` for a session of a target (under `$XDG_STATE_HOME`
+when it's set), until the dialog has shown how it ended.
 
 ## Install
 
@@ -130,6 +136,46 @@ Brig's [security.md](https://github.com/brig-sh/brig/blob/main/docs/security.md#
 A linked worktree or submodule is mounted, but git does not work in the
 sandbox; the dialog says so.
 
+### A project with a Brigfile
+
+When the folder has a `Brigfile` at its top, the dialog lists its targets
+(`brig target ls`), the default one first, instead of the profile and policy
+rows. A **Use** row switches back to the profile form.
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| Target | The Brigfile's default target | The target sets the profile, policies and size. |
+| Name | The folder's name | The session of the target, and the machine's and the space's name. |
+
+**Review plan** (or Enter) asks Brig for the plan of that session and boots
+nothing: it runs `brig run --target` with a digest that can't match, which
+shows the plan and names the digest of the approval. The dialog shows the
+plan as `brig run --target` does when it asks, and a **Start** row: the
+program the target's profile starts, with the target's arguments (such as
+`bash scripts/dev.sh`), or **shell**. Read the
+plan: the Brigfile and the files it names belong to the repository, and the
+sandbox can change them. Enter doesn't approve; **Approve and create** does,
+and runs:
+
+| Step | Command |
+| --- | --- |
+| Boot | `brig run -d --target <target> --session <name> -f <folder>/Brigfile --json --approve <digest>` |
+| Add machine | `hc machine add --via 'brig -q exec --target <target> --session <name> -f <folder>/Brigfile -- sh -c' --name <name> --install` |
+| Open space | `space.new` on the machine, in `/work/<folder name>`, running the program or a shell |
+
+Brig boots only the plan you read: if the Brigfile or a file it names changes
+in between, the digest no longer matches, nothing boots, and the dialog asks
+you to review the plan again. Brig stores the approval, and
+`brig rm --target` deletes it with the session.
+
+Unlike a profile's sandbox, `brig exec --target` never boots a stopped
+session. After the session stops (for example after a restart), the machine
+can't connect until you start the session again with
+`brig run --target <target> --session <name> -f <folder>/Brigfile`.
+
+A target's folder path goes on the `--via` line, so it must hold only
+letters, digits, `.`, `_`, `-` and `/`.
+
 ### Policies
 
 A policy decides what the sandbox may reach, and can route a credential
@@ -148,6 +194,11 @@ hc machine rm <name>
 brig rm <profile>@<name>
 brig policy detach <each policy> <profile> -n <name>
 ```
+
+For a session of a Brigfile target, the list shows the target, the session
+and the project, and the removal runs `hc machine rm <name>`, then
+`brig rm --target <target> --session <name> -f <folder>/Brigfile`, which also
+deletes the approval.
 
 The machine goes first: Herdr reconnects to a machine it knows, and the
 reconnect's `brig exec` would boot the sandbox again. The removal then waits
@@ -217,7 +268,8 @@ Rules:
 
 - Answers reach `brig` and `hc` as argv, never as shell text. The one shell
   line, the `--via` command, holds only a profile and name checked against
-  `^[a-z0-9][a-z0-9-]*$` and `^[a-z0-9][a-z0-9-]{0,30}$`.
+  `^[a-z0-9][a-z0-9-]*$` and `^[a-z0-9][a-z0-9-]{0,30}$`, and for a target,
+  its name (`^[a-z0-9][a-z0-9._-]*$`) and a Brigfile path of plain characters.
 - Bash 3.2: no `read -i`, associative arrays or `mapfile`. No `jq`.
 - Keep the two helper copies identical; the tests fail otherwise.
 

@@ -21,6 +21,14 @@ PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
 # copies itself into the guest, so nothing herdr-specific is needed there.
 PROFILE_RE='^[a-z0-9][a-z0-9-]*$'
 NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
+# A Brigfile target's name, and the paths this puts on the line hc runs to
+# reach one: plain characters only, since hc runs that line through a shell.
+TARGET_RE='^[a-z0-9][a-z0-9._-]*$'
+PLAIN_PATH_RE='^/[A-Za-z0-9._/-]+$'
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
+# A job for a session of a target is known as +target@<machine>. No profile
+# name can start with '+', so it never clashes with a <profile>@<name>.
+TARGET_REF='+target'
 
 # This file, as an absolute path but with links kept: the mods run it as
 # <app home>/mods/<mod>/brig-sandbox, and that app home matters below.
@@ -28,7 +36,7 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-	echo "usage: brig-sandbox profiles | policies <profile> | agent <profile> | check-dir <dir> | list | start create <profile> <name> <dir|-> [<policy>] | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
+	echo "usage: brig-sandbox profiles | policies <profile> | agent <profile> | check-dir <dir> | targets <dir> | target-plan <dir> <target> <name> | list | start create <profile> <name> <dir|-> [<policy>] | start create-target <dir> <target> <name> <digest> <argv|-> | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
 	exit 2
 }
 
@@ -42,6 +50,7 @@ valid_name() {
 	# hc reads t followed by a digit as a terminal's id, and refuses it.
 	[[ ! "$1" =~ ^t[0-9] ]] || die "Enter a sandbox name that doesn't start with t and a digit, which Herdr reads as a terminal's id."
 }
+valid_target() { [[ "$1" =~ $TARGET_RE ]] || die "\"$1\" isn't a valid Brigfile target name."; }
 
 # --- profiles and policies ---------------------------------------------------
 
@@ -302,6 +311,112 @@ cmd_check_dir() {
 	if [ -f "$dir/.git" ]; then echo worktree; elif [ -d "$dir/.git" ]; then echo git; fi
 }
 
+# --- Brigfile targets --------------------------------------------------------
+#
+# A folder with a Brigfile at its top declares targets: a profile, policies
+# and a size the repository chose. A session of a target is booted with
+# `brig run --target`, once you approve its plan, and reached with
+# `brig exec --target`, which never boots one. Older Brig refuses --target
+# there, so targets are offered only when `brig sh --help` names it.
+
+brig_reaches_targets() { brig sh --help 2>&1 | grep -q -- '--target NAME'; }
+
+# The Brigfile at the top of the folder <dir>, a physical path from
+# check-dir. Its path goes on the line hc runs, so it must be plain.
+brigfile_of() {
+	local f="$1/Brigfile"
+	[ -f "$f" ] || die "$1 has no Brigfile."
+	[[ "$f" =~ $PLAIN_PATH_RE ]] || die "Can't use the targets of $1: its path has spaces or other special characters. Use a profile instead."
+	printf '%s\n' "$f"
+}
+
+# Prints the targets of the Brigfile at the top of <dir>, the default one
+# first, one per line: name<TAB>1 for the default, name<TAB>0 for the others.
+# Prints nothing when <dir> has no Brigfile.
+cmd_targets() {
+	local dir f out
+	dir=$(cmd_check_dir "$1" | head -1)
+	[ -n "$dir" ] || exit 1
+	[ -f "$dir/Brigfile" ] || return 0
+	f=$(brigfile_of "$dir")
+	brig_reaches_targets || die "This folder has a Brigfile, but this Brig can't reach a session of a target. To use its targets, update Brig."
+	out=$(brigq target ls -f "$f" --json) || die "Can't read the Brigfile in $dir. For details, run brig target ls -f $f."
+	# No jq: a target's object starts with its name and default flag; its
+	# profile and policies name themselves with "alias", not "name".
+	printf '%s' "$out" | tr -d '\n' | grep -oE '"name": *"[^"]*", *"default": *(true|false)' |
+		awk -F'"' -v re="$TARGET_RE" '
+			$4 !~ re { next }
+			/true$/ { print $4 "\t1"; next }
+			{ rest = rest $4 "\t0\n" }
+			END { printf "%s", rest }' || true
+}
+
+# Succeeds (0) when brig lists the sandbox <name>, in any state; 1 when it
+# does not; 2 when brig ls fails, which callers treat as "may be there".
+sandbox_listed() {
+	local out
+	out=$(brigq ls --json 2>/dev/null) || return 2
+	printf '%s' "$out" | grep -qE "\"sandbox\": *\"$1\""
+}
+
+# The program a target's profile starts and its kind, one per line, from the
+# compact JSON of its plan; nothing when it can't tell. A builtin profile is
+# asked about; a file: one is read from its top-level binary and kind keys.
+# An inline profile isn't read: the space then opens a shell.
+target_program() {
+	local plan="$1" dir="$2" src file binary kind
+	src=$(printf '%s' "$plan" | grep -oE '"source": *"(builtin|file):[^"]*"' | head -1 | sed -E 's/.*"(builtin|file):([^"]*)"$/\1:\2/' || true)
+	case "$src" in
+	builtin:*) (cmd_agent "${src#builtin:}") 2>/dev/null || true ;;
+	file:*)
+		file="$dir/${src#file:}"
+		[ -f "$file" ] || return 0
+		binary=$(sed -n -E 's/^binary:[[:space:]]*["'\'']?([^"'\''#[:space:]]*).*/\1/p' "$file" | head -1)
+		kind=$(sed -n -E 's/^kind:[[:space:]]*["'\'']?(agent|shell|gui)["'\'']?([[:space:]#].*)?$/\1/p' "$file" | head -1)
+		[[ "$binary" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 0
+		printf '%s\n%s\n' "$binary" "${kind:-agent}"
+		;;
+	esac
+}
+
+# Shows what creating session <name> of <target> in <dir> would boot, and
+# boots nothing: brig run given a digest that can't be this run's refuses,
+# prints the plan on stderr and names the digest of the approval. Prints the
+# digest, the sandbox, the program and its kind (empty lines when unknown),
+# the plan as one line of JSON (the dialog reads the target's arguments from
+# it), then the plan as brig shows it for approval.
+cmd_target_plan() {
+	local dir f target="$2" name="$3" plan sandbox out err rc=0 digest program
+	valid_target "$target"
+	valid_name "$name"
+	dir=$(cmd_check_dir "$1" | head -1)
+	[ -n "$dir" ] || exit 1
+	f=$(brigfile_of "$dir")
+	plan=$(brigq plan --target "$target" --session "$name" -f "$f" --json 2>/dev/null | tr -d '\n') ||
+		die "Can't plan target $target. For details, run brig plan --target $target -f $f."
+	sandbox=$(printf '%s' "$plan" | sed -n -E 's/.*"sandbox": *"([^"]*)".*/\1/p')
+	[ -n "$sandbox" ] || die "Can't plan target $target. For details, run brig plan --target $target -f $f."
+	sandbox_listed "$sandbox" || rc=$?
+	[ "$rc" != 0 ] || die "Brig already has session $name of target $target. Choose another name, or remove that session first."
+	[ "$rc" != 2 ] || die "Can't list Brig sandboxes because brig ls failed."
+	err=$(mktemp)
+	rc=0
+	out=$(brig run -d --target "$target" --session "$name" -f "$f" --json \
+		--approve "sha256:0000000000000000000000000000000000000000000000000000000000000000" 2>"$err" </dev/null) || rc=$?
+	digest=$(printf '%s' "$out" | grep -oE 'whose digest is sha256:[0-9a-f]{64}' | sed 's/.* //' || true)
+	if [ "$rc" != 8 ] || ! [[ "$digest" =~ $DIGEST_RE ]]; then
+		out=$(printf '%s' "$out" | sed -n -E 's/.*"error": *"(([^"\\]|\\.)*)".*/\1/p' | sed -e 's/\\"/"/g' -e 's/\\n/ /g')
+		rm -f "$err"
+		die "${out:-Brig refused to plan target $target.}"
+	fi
+	program=$(target_program "$plan" "$dir")
+	# Always two lines, empty when the program is unknown.
+	printf '%s\n%s\n%s\n%s\n%s\n' "$digest" "$sandbox" "$(printf '%s' "$program" | sed -n 1p)" \
+		"$(printf '%s' "$program" | sed -n 2p)" "$plan"
+	grep -v '^brig: --approve ' "$err" || true
+	rm -f "$err"
+}
+
 # --- jobs and their progress -------------------------------------------------
 #
 # create and remove take seconds to minutes. The dialog starts them detached
@@ -316,6 +431,7 @@ cmd_check_dir() {
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/brig-sandbox"
 
 valid_ref() {
+	case "$1" in "$TARGET_REF@"*) [[ "${1#"$TARGET_REF"@}" =~ $NAME_RE ]] && return 0 ;; esac
 	local p="${1%%@*}" n="${1#*@}"
 	[ "$1" = "$p@$n" ] && [[ "$p" =~ $PROFILE_RE ]] && [[ "$n" =~ $NAME_RE ]] ||
 		die "\"$1\" isn't a sandbox reference. Use the form profile@name, for example claude-code@api."
@@ -430,14 +546,54 @@ cmd_start() {
 		printf 'pid\t%s\n' "$!" >>"$(status_file "$ref")"
 		echo "$ref"
 		;;
+	create-target)
+		[ $# -eq 5 ] || usage
+		local dir="$1" target="$2" name="$3" digest="$4" argv="$5" f plan sandbox
+		valid_target "$target"
+		valid_name "$name"
+		[[ "$digest" =~ $DIGEST_RE ]] || die "\"$digest\" isn't the digest of an approval."
+		case "$argv" in *"
+"* | *"	"*) die "The program to start must fit on one line." ;; esac
+		dir=$(cmd_check_dir "$dir" | head -1)
+		[ -n "$dir" ] || exit 1
+		f=$(brigfile_of "$dir")
+		brig_reaches_targets || die "This Brig can't reach a session of a target. To use targets, update Brig."
+		local ref="$TARGET_REF@$name"
+		in_flight "$ref" && die "A job is already creating or removing a sandbox named $name."
+		plan=$(brigq plan --target "$target" --session "$name" -f "$f" --json 2>/dev/null | tr -d '\n') || true
+		sandbox=$(printf '%s' "$plan" | sed -n -E 's/.*"sandbox": *"([^"]*)".*/\1/p')
+		[ -n "$sandbox" ] || die "Can't plan target $target. For details, run brig plan --target $target -f $f."
+		local rc=0
+		sandbox_listed "$sandbox" || rc=$?
+		[ "$rc" != 0 ] || die "Brig already has session $name of target $target. Choose another name, or remove that session first."
+		[ "$rc" != 2 ] || die "Can't list Brig sandboxes because brig ls failed, so session $name might already exist. Nothing was created."
+		machine_exists "$name" && die "Herdr already has a machine named $name. Choose another name."
+		mkdir -p "$STATE_DIR"
+		printf 'job\tcreate\n' >"$(status_file "$ref")"
+		detach create-target "$dir" "$target" "$name" "$digest" "$argv"
+		printf 'pid\t%s\n' "$!" >>"$(status_file "$ref")"
+		echo "$ref"
+		;;
 	remove)
 		[ $# -eq 2 ] || usage
 		valid_ref "$1"
 		valid_name "$2"
 		in_flight "$1" && die "A job is already creating or removing $1."
+		local session=""
+		case "$1" in "$TARGET_REF@"*)
+			session=$(target_session "$2")
+			[ -n "$session" ] || die "Herdr has no machine named $2 that reaches a session of a Brigfile target."
+			;;
+		esac
 		mkdir -p "$STATE_DIR"
 		printf 'job\tremove\n' >"$(status_file "$1")"
-		detach remove "$1" "$2"
+		if [ -n "$session" ]; then
+			# target, session name and Brigfile, read from the machine.
+			# shellcheck disable=SC2086 # three plain words
+			detach remove-target "$1" "$2" $session
+		else
+			detach remove "$1" "$2"
+		fi
 		printf 'pid\t%s\n' "$!" >>"$(status_file "$1")"
 		echo "$1"
 		;;
@@ -517,14 +673,81 @@ undo_create() {
 	if [ "$rc" = 1 ]; then emit "error	$why. Nothing was left behind."; else emit "error	$why. The sandbox was removed."; fi
 }
 
-# Prints machine<TAB>ref for each hc machine this created: one reached with
-# --via 'brig -q exec <profile>@<name> -- sh -c'. hc may know it by
-# another name (hc machine rename), so both are given.
-cmd_list() {
+# The create job for session <name> of <target> in <dir>, booted under the
+# approval <digest>. <argv> is the program the space opens with, as JSON,
+# passed back in the done line; "-" for a shell.
+job_create_target() {
+	local dir="$1" target="$2" name="$3" digest="$4" argv="$5" ref="$TARGET_REF@$3" f="$1/Brigfile" rc=0
+	mkdir -p "$STATE_DIR"
+	JOB_FILE=$(status_file "$ref")
+	trap job_exit EXIT
+
+	step "Booting session $name of target $target"
+	local checked
+	if ! checked=$(cmd_check_dir "$dir" 2>&1 | head -1) || [ "$checked" != "$dir" ]; then
+		emit "error	$checked"
+		return 0
+	fi
+	with_timeout "${BRIG_SANDBOX_RUN_TIMEOUT:-600}" brig run -d --target "$target" --session "$name" -f "$f" --json \
+		--approve "$digest" </dev/null >/dev/null 2>&1 || rc=$?
+	if [ "$rc" = 8 ]; then
+		# Nothing boots without the approval, so nothing is left to undo.
+		emit "error	The Brigfile or a file it names changed after you read the plan, so nothing was booted. Review the plan again."
+		return 0
+	fi
+	if [ "$rc" != 0 ]; then
+		undo_target "$target" "$name" "$f" "brig run failed for session $name of target $target"
+		return 0
+	fi
+
+	step "Adding machine $name"
+	if ! with_timeout "${BRIG_SANDBOX_ADD_TIMEOUT:-300}" hc machine add --via "brig -q exec --target $target --session $name -f $f -- sh -c" --name "$name" --install --json </dev/null >/dev/null 2>&1; then
+		undo_target "$target" "$name" "$f" "hc couldn't add session $name of target $target as a machine"
+		return 0
+	fi
+	emit "done	$name	/work/$(basename "$dir")	$argv"
+}
+
+# Undoes a create of a target's session that failed with <why>. brig exec
+# --target never boots a session, so a removed one stays removed.
+undo_target() {
+	local target="$1" name="$2" f="$3" why="$4" rc=0
+	! machine_exists "$name" || hc machine rm "$name" >/dev/null 2>&1 || true
+	brigq rm --target "$target" --session "$name" -f "$f" >/dev/null 2>&1 || rc=$?
+	case "$rc" in
+	0) emit "error	$why. The session was removed." ;;
+	3) emit "error	$why. Nothing was left behind." ;;
+	*) emit "error	$why, and the session may still exist. To remove it, run brig rm --target $target --session $name -f $f." ;;
+	esac
+}
+
+# The line hc runs to reach a session of a target, as the create job wrote it.
+TARGET_VIA_SED='brig -q exec --target \([a-z0-9][a-z0-9._-]*\) --session \([a-z0-9][a-z0-9-]*\) -f \(/[A-Za-z0-9._/-]*\)/Brigfile -- sh -c'
+
+# hc's machines, one JSON object per line.
+machine_objects() {
 	hc machine ls --json | tr -d '\n' |
 		sed -e 's/^{"machines":\[//' -e 's/\]}$//' -e 's/},{/}\
-{/g' |
-		sed -n 's/.*"name":"\([^"]*\)".*"target":"brig -q exec \([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*\) -- sh -c".*"via":true.*/\1	\2/p'
+{/g'
+}
+
+# Prints the target, session name and Brigfile that machine <name> reaches,
+# space-separated, or nothing when it doesn't reach a session of a target.
+target_session() {
+	machine_objects | grep -F "\"name\":\"$1\"" |
+		sed -n "s|.*\"target\":\"$TARGET_VIA_SED\".*\"via\":true.*|\\1 \\2 \\3/Brigfile|p" | head -1 || true
+}
+
+# Prints machine<TAB>ref<TAB>label for each hc machine this created: one
+# reached with --via 'brig -q exec <profile>@<name> -- sh -c', whose label
+# is its ref, or with --via 'brig -q exec --target <target> --session <name>
+# -f <Brigfile> -- sh -c', whose ref is +target@<machine> and whose label
+# names the target, the session and the project. hc may know a machine by
+# another name (hc machine rename), so both are given.
+cmd_list() {
+	machine_objects | sed -n \
+		-e 's/.*"name":"\([^"]*\)".*"target":"brig -q exec \([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*\) -- sh -c".*"via":true.*/\1	\2	\2/p' \
+		-e "s|.*\"name\":\"\([^\"]*\)\".*\"target\":\"$TARGET_VIA_SED\".*\"via\":true.*|\\1	$TARGET_REF@\\1	\\2 · \\3 · \\4|p"
 }
 
 # Succeeds while any `brig exec <ref>` runs, as started by an hc connection.
@@ -562,6 +785,28 @@ job_remove() {
 	fi
 	unbind_policies "$profile" "$name"
 	emit removed
+}
+
+# The remove job for a session of a target. No brig exec --target boots a
+# session again, so one brig rm --target is enough; it exits 3 when the
+# session is already gone.
+job_remove_target() {
+	local ref="$1" machine="$2" target="$3" session="$4" f="$5" rc=0
+	mkdir -p "$STATE_DIR"
+	JOB_FILE=$(status_file "$ref")
+	trap job_exit EXIT
+
+	step "Removing machine $machine from Herdr"
+	if ! hc machine rm "$machine" >/dev/null 2>&1 && machine_exists "$machine"; then
+		emit "error	hc couldn't remove machine $machine. Nothing was removed."
+		return 0
+	fi
+	step "Removing session $session of target $target"
+	brigq rm --target "$target" --session "$session" -f "$f" >/dev/null 2>&1 || rc=$?
+	case "$rc" in
+	0 | 3) emit removed ;;
+	*) emit "error	brig rm failed for session $session of target $target. To remove it, run brig rm --target $target --session $session -f $f." ;;
+	esac
 }
 
 # Removes <ref> and makes sure it stays gone. A brig exec that started before
@@ -614,6 +859,8 @@ profiles) [ $# -eq 0 ] || usage; cmd_profiles ;;
 policies) [ $# -eq 1 ] || usage; cmd_policies "$1" ;;
 agent) [ $# -eq 1 ] || usage; cmd_agent "$1" ;;
 check-dir) [ $# -eq 1 ] || usage; cmd_check_dir "$1" ;;
+targets) [ $# -eq 1 ] || usage; cmd_targets "$1" ;;
+target-plan) [ $# -eq 3 ] || usage; cmd_target_plan "$@" ;;
 start) cmd_start "$@" ;;
 progress) [ $# -le 1 ] || usage; cmd_progress "$@" ;;
 ack) [ $# -eq 1 ] || usage; cmd_ack "$1" ;;
@@ -627,6 +874,18 @@ remove)
 	[ $# -eq 2 ] || usage
 	valid_ref "$1"; valid_name "$2"
 	job_remove "$@"
+	;;
+create-target)
+	[ $# -eq 5 ] || usage
+	valid_target "$2"; valid_name "$3"
+	[[ "$4" =~ $DIGEST_RE ]] || usage
+	job_create_target "$@"
+	;;
+remove-target)
+	[ $# -eq 5 ] || usage
+	valid_ref "$1"; valid_name "$2"; valid_target "$3"; valid_name "$4"
+	[[ "$5" =~ $PLAIN_PATH_RE ]] || usage
+	job_remove_target "$@"
 	;;
 list) [ $# -eq 0 ] || usage; cmd_list ;;
 *) usage ;;

@@ -19,9 +19,9 @@ test_list_shows_only_brig_sandboxes() {
 	fake hc machine-ls "$FIX/hc-machine-ls.json"
 	helper list
 	assert_rc 0
-	assert_eq "$OUT" "viaspike2	herdr@viaspike2
-cc	claude-code@cc
-api	herdr-team@api"
+	assert_eq "$OUT" "viaspike2	herdr@viaspike2	herdr@viaspike2
+cc	claude-code@cc	claude-code@cc
+api	herdr-team@api	herdr-team@api"
 }
 
 test_list_empty() {

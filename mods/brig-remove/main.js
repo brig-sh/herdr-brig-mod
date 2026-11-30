@@ -11,12 +11,14 @@ import { exec, notify, theme, props, closeOverlay, appHome, checking } from "her
 // This mod's folder. mod.clone rewrites it in a copy.
 const SELF = "mods/brig-remove";
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+// The helper's name for the job of a target's session: +target@<machine>.
+const refLabel = (ref) => (ref.startsWith("+target@") ? `sandbox ${ref.slice(8)}` : ref);
 
 export default class BrigRemove extends View {
   init(_props, cx) {
     this.helper = `${appHome()}/${SELF}/brig-sandbox`;
     this.phase = "loading"; // loading | list | confirm | work
-    this.list = []; // { machine, ref }
+    this.list = []; // { machine, ref, label }
     this.at = 0;
     this.error = "";
     this.notice = "";
@@ -39,7 +41,7 @@ export default class BrigRemove extends View {
       // One that ended while the dialog was closed: say how, then show the list.
       for (const [ref, , kind, a] of jobs.filter((l) => l[2] === "removed" || l[2] === "error")) {
         await this.sh(["ack", ref]).catch(() => null);
-        if (kind === "removed") this.notice = this.notice ? `${this.notice} Removed ${ref}.` : `Removed ${ref}.`;
+        if (kind === "removed") this.notice = this.notice ? `${this.notice} Removed ${refLabel(ref)}.` : `Removed ${refLabel(ref)}.`;
         else this.error = a;
       }
       const job = jobs.find((l) => l[2] !== "removed" && l[2] !== "error");
@@ -52,7 +54,7 @@ export default class BrigRemove extends View {
       }
       const r = await this.sh(["list"]);
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc machine ls failed.");
-      this.list = r.stdout.split("\n").filter(Boolean).map((l) => { const [machine, ref] = l.split("\t"); return { machine, ref }; });
+      this.list = r.stdout.split("\n").filter(Boolean).map((l) => { const [machine, ref, label] = l.split("\t"); return { machine, ref, label: label || ref }; });
       this.at = Math.min(this.at, Math.max(0, this.list.length - 1));
       this.phase = "list";
     } catch (e) {
@@ -75,7 +77,7 @@ export default class BrigRemove extends View {
     const s = this.list[this.at];
     if (this.phase !== "confirm" || !s) return;
     this.phase = "work";
-    this.job = { ref: s.ref, step: "Starting" };
+    this.job = { ref: s.ref, label: s.label, step: "Starting" };
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await this.sh(["start", "remove", s.ref, s.machine]).catch((e) => ({ code: 1, stderr: String(e) }));
@@ -97,7 +99,7 @@ export default class BrigRemove extends View {
       if (kind === "removed" || kind === "error") {
         await this.sh(["ack", this.job.ref]).catch(() => null);
         if (kind === "removed") {
-          notify({ title: `Removed ${this.job.ref}`, body: "Brig deleted its guest home. Your project folder is unchanged.", level: "success" });
+          notify({ title: `Removed ${this.job.label ?? refLabel(this.job.ref)}`, body: "Brig deleted its guest home. Your project folder is unchanged.", level: "success" });
           closeOverlay(props().overlay);
           return;
         }
@@ -148,13 +150,13 @@ export default class BrigRemove extends View {
         .child(h_flex().gap(8).items_center()
           .child(div().text_color(t.accent).frames(SPINNER, 90))
           .child(div().child(this.job.step || "Working")))
-        .child(div().text_size(11.5).text_color(t.dim).child(`${this.job.ref} · this keeps going if you close the dialog; reopen it to follow.`));
+        .child(div().text_size(11.5).text_color(t.dim).child(`${this.job.label ?? refLabel(this.job.ref)} · this keeps going if you close the dialog; reopen it to follow.`));
     }
 
     if (this.phase === "confirm") {
       const s = this.list[this.at];
       return err(root)
-        .child(div().child(`Remove ${s.ref}?`))
+        .child(div().child(`Remove ${s.label}?`))
         .child(div().text_color(t.muted).child(`This deletes its guest home and removes the machine ${s.machine} from Herdr. Your project folder on this computer is unchanged.`))
         .child(h_flex().justify_end().gap(8).items_center()
           .child(div().flex_1().text_size(11).text_color(t.dim).child("↵ remove · ← back · esc close"))
@@ -170,7 +172,7 @@ export default class BrigRemove extends View {
           .when(i !== this.at, (el) => el.hover((st) => st.bg(t.hover)))
           .on_click((_e, cx) => this.pick(i, cx))
           .child(div().flex_1().truncate().child(s.machine))
-          .child(div().text_size(11.5).text_color(t.dim).child(s.ref))))
+          .child(div().text_size(11.5).text_color(t.dim).truncate().child(s.label))))
       .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("↑↓ choose · ↵ remove · esc close"));
   }
 }

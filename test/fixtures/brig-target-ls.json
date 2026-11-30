@@ -1,0 +1,29 @@
+{
+  "apiVersion": "brig.sh/v1alpha1",
+  "kind": "TargetList",
+  "data": [
+    {
+      "name": "ci",
+      "default": false,
+      "profile": {
+        "alias": "tool",
+        "source": "file:.brig/tool.yaml"
+      },
+      "policies": [
+        {
+          "alias": "egress",
+          "source": "file:.brig/egress.yaml"
+        }
+      ]
+    },
+    {
+      "name": "dev",
+      "default": true,
+      "profile": {
+        "alias": "tool",
+        "source": "file:.brig/tool.yaml"
+      },
+      "policies": []
+    }
+  ]
+}

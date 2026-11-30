@@ -3,14 +3,16 @@
 # $FAKE_DIR/<cmd>-<key>.out, exits with $FAKE_DIR/<cmd>-<key>.rc (default 0).
 # <key> is the first argument that is not -q; for "policy" and "machine" it
 # is the first two, joined with -, so "brig policy check" reads brig-policy-check.*
+# <cmd>-<key>.err, when there, is printed on stderr.
 cmd=$(basename "$0")
 echo "$cmd $*" >>"$FAKE_DIR/calls.log"
 args=("$@"); [ "${args[0]:-}" = "-q" ] && args=("${args[@]:1}")
 key=${args[0]:-none}
-case "$key" in policy | machine | agent | secret) key="$key-${args[1]:-}" ;; esac
+case "$key" in policy | machine | agent | secret | target) key="$key-${args[1]:-}" ;; esac
 # <cmd>-<key>.clears names a fake output this call empties, as brig rm
 # empties brig ls.
 [ ! -f "$FAKE_DIR/$cmd-$key.clears" ] || : >"$FAKE_DIR/$(cat "$FAKE_DIR/$cmd-$key.clears")"
 [ -f "$FAKE_DIR/$cmd-$key.sleep" ] && sleep "$(cat "$FAKE_DIR/$cmd-$key.sleep")"
 [ -f "$FAKE_DIR/$cmd-$key.out" ] && cat "$FAKE_DIR/$cmd-$key.out"
+[ -f "$FAKE_DIR/$cmd-$key.err" ] && cat "$FAKE_DIR/$cmd-$key.err" >&2
 exit "$(cat "$FAKE_DIR/$cmd-$key.rc" 2>/dev/null || echo 0)"

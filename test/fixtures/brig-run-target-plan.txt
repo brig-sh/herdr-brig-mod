@@ -1,0 +1,7 @@
+brig: session api of target dev in ROOT asks to run with this configuration
+brig:   ↳ nothing runs until you approve it
+TARGET       dev, from ROOT/Brigfile
+SANDBOX      brig--dev.api-0123456789abcdef0123
+ARGS         "scripts/dev.sh" "--with \"db\""
+APPROVAL     sha256:2222222222222222222222222222222222222222222222222222222222222222
+brig: --approve sha256:0000000000000000000000000000000000000000000000000000000000000000 is not the approval of this run of session api of target dev, whose digest is sha256:2222222222222222222222222222222222222222222222222222222222222222. Read the plan above, and pass that digest if you approve it
