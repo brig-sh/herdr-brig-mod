@@ -35,6 +35,47 @@ test_policies_bound_in_a_list() {
 	assert_eq "$(printf '%s\n' "$OUT" | grep team-dev)" "team-dev	1"
 }
 
+test_agent_prints_binary_and_profile_kind() {
+	# The profile's kind comes after volumes that have a kind of their own.
+	fake brig agent-show "$FIX/brig-agent-show-herdr.json"
+	helper agent herdr
+	assert_rc 0
+	assert_eq "$OUT" "claude
+agent"
+	assert_eq "$(calls)" "brig agent show herdr --json"
+}
+
+test_agent_shell_profile() {
+	printf '{\n  "name": "ubuntu",\n  "binary": "bash",\n  "kind": "shell"\n}\n' >"$T/a"
+	fake brig agent-show "$T/a"
+	helper agent ubuntu
+	assert_rc 0
+	assert_eq "$OUT" "bash
+shell"
+}
+
+test_agent_refuses_odd_binary() {
+	printf '{"name": "x", "binary": "claude; rm -rf /", "kind": "agent"}\n' >"$T/a"
+	fake brig agent-show "$T/a"
+	helper agent x
+	assert_rc 1
+	assert_contains "$ERR" "no program to start"
+}
+
+test_agent_fails_when_brig_does() {
+	printf 'no such profile\n' >"$T/a"
+	fake brig agent-show "$T/a" 1
+	helper agent nosuch
+	assert_rc 1
+	assert_contains "$ERR" "brig agent show nosuch"
+}
+
+test_agent_rejects_bad_profile() {
+	helper agent "Co dex"
+	assert_rc 1
+	assert_eq "$(calls)" ""
+}
+
 test_policies_rejects_bad_profile() {
 	helper policies Codex
 	assert_rc 1

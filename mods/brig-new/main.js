@@ -1,9 +1,9 @@
 // New Brig sandbox: the questions herdr-brig asks in a popup, as a dialog.
 // Boots a Brig microVM sandbox for a project, adds it as a machine reached
-// through `brig exec`, and opens a space on it in the project, with Claude
-// Code if asked. The Brig work is done by ./brig-sandbox, run as argv only;
-// create runs detached, so closing this dialog does not stop it half way,
-// and reopening it shows where it got to.
+// through `brig exec`, and opens a space on it in the project, running the
+// profile's program or a shell. The Brig work is done by ./brig-sandbox, run
+// as argv only; create runs detached, so closing this dialog does not stop it
+// half way, and reopening it shows where it got to.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -32,7 +32,8 @@ export default class BrigNew extends View {
     this.autoName = "scratch"; // the last name set from code, not typed
     this.shownFolder = ""; // the last folder text set from code
     this.taken = new Set();
-    this.claude = true;
+    this.agent = null; // { binary, kind } of the chosen profile
+    this.shell = false; // open a shell instead of the profile's program
     this.error = "";
     this.job = null; // { ref, step }
 
@@ -71,6 +72,7 @@ export default class BrigNew extends View {
       this.profiles = r.stdout.split("\n").filter(Boolean);
       this.profile = this.profiles[0];
       await this.loadPolicies();
+      this.agent = await this.loadAgent();
       const m = await hc(["machine", "ls", "--json"]).catch(() => null);
       if (m?.code === 0) for (const x of JSON.parse(m.stdout).machines ?? []) this.taken.add(x.name);
       const f = defaultFolder(focused(), spaces());
@@ -83,6 +85,13 @@ export default class BrigNew extends View {
       this.phase = "form";
       cx.notify();
     }
+  }
+
+  // The program the chosen profile starts, which the space opens with.
+  async loadAgent(profile = this.profile) {
+    const r = await this.sh(["agent", profile]).catch(() => null);
+    const [binary, kind] = r?.code === 0 ? r.stdout.split("\n") : [];
+    return binary ? { binary, kind: kind || "agent" } : null;
   }
 
   async loadPolicies() {
@@ -140,7 +149,7 @@ export default class BrigNew extends View {
   blocked() {
     const n = this.nameValue();
     if (this.fatal || !this.profile) return "";
-    if (!validName(n)) return "Enter a name of up to 31 lowercase letters, digits, or hyphens that starts with a letter or digit.";
+    if (!validName(n)) return /^t[0-9]/.test(n) ? "Enter a name that doesn't start with t and a digit, which Herdr reads as a terminal's id." : "Enter a name of up to 31 lowercase letters, digits, or hyphens that starts with a letter or digit.";
     if (this.taken.has(n)) return `Herdr already has a machine named ${n}. Remove it, or choose another name.`;
     if (this.folderError || this.pending) return " ";
     return null;
@@ -197,7 +206,10 @@ export default class BrigNew extends View {
     }
     try {
       const args = { name: machine, machine, folder };
-      if (this.claude) args.argv = ["claude"];
+      // Reopened on a job that was already running, the dialog never loaded
+      // the profile: look it up from the job's reference.
+      const agent = this.agent ?? (await this.loadAgent(this.job.ref.split("@")[0]));
+      if (agent && agent.kind !== "shell" && !this.shell) args.argv = [agent.binary];
       run("space.new", args);
     } catch (e) {
       this.error = `The sandbox is up, but the space did not open: ${e.message ?? e}. Open one on ${machine} from the sidebar.`;
@@ -259,7 +271,7 @@ export default class BrigNew extends View {
     const free = this.policies.filter((p) => !p.bound);
     return root
       .when(this.profiles.length > 1, (el) => el.child(row("Profile", h_flex().gap(6).flex_wrap().children(
-        this.profiles.map((p) => chip(`pr-${p}`, p, p === this.profile, (_e, cx) => { this.profile = p; cx.spawn(async (cx) => { await this.loadPolicies(); cx.notify(); }); cx.notify(); }))))))
+        this.profiles.map((p) => chip(`pr-${p}`, p, p === this.profile, (_e, cx) => { this.profile = p; this.agent = null; this.shell = false; cx.spawn(async (cx) => { await this.loadPolicies(); this.agent = await this.loadAgent(); cx.notify(); }); cx.notify(); }))))))
       .child(row("Project folder",
         input(this.folderInput),
         button("choose", "Choose…", false, (_e, cx) => cx.spawn(async (cx) => { const f = await pickFolder({ prompt: "Choose a folder to mount in the sandbox" }); if (f) await this.setFolder(f, cx, true); })),
@@ -274,7 +286,9 @@ export default class BrigNew extends View {
         .child(chip("po-none", "none", this.policy === "", (_e, cx) => { this.policy = ""; cx.notify(); }))
         .children(free.map((p) => chip(`po-${p.name}`, p.name, p.name === this.policy, (_e, cx) => { this.policy = p.name; cx.notify(); })))))
       .when(bound.length > 0, (el) => el.child(note(`Already bound to every ${this.profile} sandbox: ${bound.join(", ")}`, t.dim)))
-      .child(row("Claude Code", chip("claude", this.claude ? "start it in the space" : "don't start it", this.claude, (_e, cx) => { this.claude = !this.claude; cx.notify(); })))
+      .when(Boolean(this.agent) && this.agent.kind !== "shell", (el) => el.child(row("Start", h_flex().gap(6).flex_wrap()
+        .child(chip("st-agent", this.agent.binary, !this.shell, (_e, cx) => { this.shell = false; cx.notify(); }))
+        .child(chip("st-shell", "shell", this.shell, (_e, cx) => { this.shell = true; cx.notify(); })))))
       .when(Boolean(this.error), (el) => el.child(div().p(8).rounded(6).bg(t.raised).text_color(t.blocked).child(this.error)))
       .child(h_flex().justify_end().gap(8).items_center()
         .child(div().flex_1().text_size(11).text_color(t.dim).child("↵ create · esc close"))

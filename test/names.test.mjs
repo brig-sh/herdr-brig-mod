@@ -14,10 +14,12 @@ t("a name made only of symbols falls back", () => assert.equal(defaultName("/x/@
 t("valid names", () => {
   assert.ok(validName("api"));
   assert.ok(validName("a1-b"));
+  assert.ok(validName("tools"));
+  assert.ok(validName("t"));
   assert.ok(validName("a".repeat(31)));
 });
 t("invalid names", () => {
-  for (const n of ["Api", "-a", "a".repeat(32), "", "a_b", "a b", "a@b"]) assert.ok(!validName(n), n);
+  for (const n of ["Api", "-a", "a".repeat(32), "", "a_b", "a b", "a@b", "t7", "t720x"]) assert.ok(!validName(n), n);
 });
 const sp = [
   { id: "s1", machine: null },

@@ -26,8 +26,9 @@ label and its control:
   `blocked`.
 - *Policy*: chips, "none" first, then every policy not bound to the whole
   profile; a `dim` line lists the bound ones.
-- *Claude Code*: one chip that toggles between "start it in the space" (on)
-  and "don't start it".
+- *Start*: two chips, the profile's program (its `binary`, from
+  `agent <profile>`, chosen by default) and "shell". Hidden for a profile of
+  `kind: shell`, which always opens a shell. Changing the profile resets it.
 - A footer: "↵ create · esc close" in 11px `dim` on the left, a **Create**
   button (`solid` fill, `solid_foreground` text; `raised`/`dim` when
   disabled) on the right.
@@ -52,7 +53,8 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
   already a machine. Enter creates.
 - Create runs detached. The dialog polls once a second. On success it waits
   (up to 30 s) for the machine to show as `ready` in `machines()`, runs
-  `space.new {name, machine, folder, argv: ["claude"]}`, toasts "Sandbox
+  `space.new {name, machine, folder, argv: [<binary>]}` (no `argv` for a
+  shell), toasts "Sandbox
   <name> is running" and closes. On failure it shows the reason and keeps the form.
 - Closing either dialog does not stop its job. Reopening shows the job's
   progress, or finishes it (opens the space; toasts the removal).
@@ -64,7 +66,8 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
   `overlay: {kind: "dialog"}` in `mod.json`, opened with `mod.open`.
 - Each runs its own copy of a bash helper, `brig-sandbox`, as
   `exec("/bin/bash", [appHome()/mods/<self>/brig-sandbox, ...args])`.
-  Subcommands: `profiles`, `policies <profile>` (`name\tbound`),
+  Subcommands: `profiles`, `policies <profile>` (`name\tbound`), `agent <profile>`
+  (`binary`, then `kind`),
   `check-dir <dir>` (physical path, then `worktree` or `git`), `list`
   (`machine\tref`), `start create <profile> <name> <dir|-> [<policy>]`,
   `start remove <ref> <machine>`, `progress [<ref>]`, `ack <ref>`.
@@ -94,6 +97,8 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
 - `InputState.set_value` may raise `change`: ignore a change equal to what
   the code just set, or the name stops following the folder.
 - Guard `init` with `checking()` so `herdr-app check` never runs Brig.
+- `hc` refuses a machine name that starts with `t` and a digit (a terminal's
+  id).
 - Claude Code says "Not logged in" when the `claude-credentials` secret has
   expired: `brig secret import <profile>`.
 
@@ -102,7 +107,7 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
 - `herdr-app check` passes for both mods.
 - The helper tests pass under macOS `/bin/bash` and bash 5.
 - New with a project: a space on the new machine in `/work/<folder>` with
-  Claude Code running, within about 20 s.
+  the profile's program running (or a shell, when chosen), within about 20 s.
 - New, closed mid-create, reopened: the space opens.
 - A name Brig already has, or `~/.ssh` as the folder, is refused before
   anything is booted.

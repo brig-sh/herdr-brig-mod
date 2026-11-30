@@ -1,0 +1,128 @@
+{
+  "name": "herdr",
+  "desc": "Claude Code with a herdr server, managed over SSH",
+  "binary": "claude",
+  "image": "ghcr.io/brig-sh/herdr-stock:latest",
+  "guestHome": "/root",
+  "secrets": [
+    {
+      "name": "claude-credentials",
+      "required": false,
+      "expiryField": "claudeAiOauth.expiresAt",
+      "sources": [
+        {
+          "from": "keychain",
+          "service": "Claude Code-credentials"
+        },
+        {
+          "from": "file",
+          "path": "~/.claude/.credentials.json",
+          "hint": "run `claude` on the host once to log in"
+        }
+      ]
+    },
+    {
+      "name": "gh-token",
+      "required": false,
+      "hint": "export GH_TOKEN before running brig, or store one: gh auth token | brig secret create gh-token"
+    }
+  ],
+  "env": [
+    {
+      "name": "IS_SANDBOX",
+      "value": "1"
+    },
+    {
+      "name": "CLAUDE_CONFIG_DIR",
+      "value": "/brig/claude"
+    },
+    {
+      "name": "GH_TOKEN",
+      "refs": [
+        "env.GH_TOKEN",
+        "secrets.gh-token"
+      ]
+    }
+  ],
+  "deny": [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN"
+  ],
+  "files": [
+    {
+      "ref": "secrets.claude-credentials",
+      "path": ".claude/.credentials.json",
+      "mode": "0600"
+    }
+  ],
+  "volumes": [
+    {
+      "kind": "tmpfs",
+      "path": ".claude",
+      "size": "512m",
+      "at": "/brig/claude"
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/.claude.json",
+      "file": true
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/settings.json",
+      "file": true
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/CLAUDE.md",
+      "file": true
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/sessions"
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/projects"
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/plugins"
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/skills"
+    },
+    {
+      "kind": "hostmount",
+      "path": ".claude/history.jsonl",
+      "file": true
+    }
+  ],
+  "headless": true,
+  "kind": "agent",
+  "mem": 4096,
+  "cpus": 4,
+  "hypervisor": "hvi",
+  "network": "isolated",
+  "genericBoot": true,
+  "staleCredentialFiles": [
+    ".claude/.credentials.json"
+  ],
+  "onboarding": {
+    "file": ".claude/.claude.json",
+    "seed": {
+      "hasCompletedOnboarding": true,
+      "hasTrustDialogAccepted": true
+    },
+    "trustKey": [
+      "projects",
+      "hasTrustDialogAccepted"
+    ]
+  },
+  "hostConfigDir": "~/.claude",
+  "projectPaths": [
+    "skills",
+    "plugins"
+  ]
+}

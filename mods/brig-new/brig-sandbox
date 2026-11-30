@@ -28,7 +28,7 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-	echo "usage: brig-sandbox profiles | policies <profile> | check-dir <dir> | list | start create <profile> <name> <dir|-> [<policy>] | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
+	echo "usage: brig-sandbox profiles | policies <profile> | agent <profile> | check-dir <dir> | list | start create <profile> <name> <dir|-> [<policy>] | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
 	exit 2
 }
 
@@ -37,7 +37,11 @@ usage() {
 brigq() { brig "$@" 2> >(grep -v -e 'ignoring .* unusable profile' -e '^brig:   /' >&2); }
 
 valid_profile() { [[ "$1" =~ $PROFILE_RE ]] || die "\"$1\" isn't a valid Brig profile name."; }
-valid_name() { [[ "$1" =~ $NAME_RE ]] || die "Enter a sandbox name of up to 31 lowercase letters, digits, or hyphens that starts with a letter or digit."; }
+valid_name() {
+	[[ "$1" =~ $NAME_RE ]] || die "Enter a sandbox name of up to 31 lowercase letters, digits, or hyphens that starts with a letter or digit."
+	# hc reads t followed by a digit as a terminal's id, and refuses it.
+	[[ ! "$1" =~ ^t[0-9] ]] || die "Enter a sandbox name that doesn't start with t and a digit, which Herdr reads as a terminal's id."
+}
 
 # --- profiles and policies ---------------------------------------------------
 
@@ -75,6 +79,21 @@ cmd_policies() {
 			for (i = 1; i <= n; i++) if (b[i] == prof) bound = 1
 		}
 		END { flush() }'
+}
+
+# Prints the program <profile> starts (its binary) and the profile's kind,
+# one per line. The space opens with that program unless you choose a shell.
+# Both reach hc as argv, but are checked to plain characters all the same.
+cmd_agent() {
+	valid_profile "$1"
+	local out binary kind
+	out=$(brigq agent show "$1" --json | tr -d '\n') || die "Can't read profile $1. To see it, run brig agent show $1."
+	binary=$(printf '%s' "$out" | sed -n 's/.*"binary": *"\([^"]*\)".*/\1/p')
+	# A volume has a "kind" too (tmpfs, hostmount); only a profile's is one of these.
+	kind=$(printf '%s' "$out" | grep -oE '"kind": *"(agent|shell|gui)"' | head -1 | sed 's/.*"\([a-z]*\)"$/\1/')
+	[[ "$binary" =~ ^[A-Za-z0-9._/+-]+$ ]] || die "Profile $1 names no program to start. To see it, run brig agent show $1."
+	[ -n "$kind" ] || kind=agent
+	printf '%s\n%s\n' "$binary" "$kind"
 }
 
 # --- folders -----------------------------------------------------------------
@@ -593,6 +612,7 @@ sub=$1; shift
 case "$sub" in
 profiles) [ $# -eq 0 ] || usage; cmd_profiles ;;
 policies) [ $# -eq 1 ] || usage; cmd_policies "$1" ;;
+agent) [ $# -eq 1 ] || usage; cmd_agent "$1" ;;
 check-dir) [ $# -eq 1 ] || usage; cmd_check_dir "$1" ;;
 start) cmd_start "$@" ;;
 progress) [ $# -le 1 ] || usage; cmd_progress "$@" ;;

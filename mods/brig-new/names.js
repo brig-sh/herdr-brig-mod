@@ -3,8 +3,11 @@
 // A sandbox name: what Brig accepts and what the helper checks again.
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,30}$/;
 
+// hc reads t followed by a digit as a terminal's id, and refuses it.
+const ID_RE = /^t[0-9]/;
+
 export function validName(s) {
-  return NAME_RE.test(s);
+  return NAME_RE.test(s) && !ID_RE.test(s);
 }
 
 // The suggested sandbox name for a project folder, as herdr-brig makes it:

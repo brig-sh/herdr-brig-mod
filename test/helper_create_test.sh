@@ -261,3 +261,10 @@ test_start_fails_closed_when_brig_ls_fails() {
 	assert_rc 1
 	assert_not_contains "$(calls)" "brig run"
 }
+
+test_start_rejects_a_name_shaped_like_an_id() {
+	helper start create herdr t720 -
+	assert_rc 1
+	assert_contains "$ERR" "terminal's id"
+	assert_not_contains "$(calls)" "brig run"
+}

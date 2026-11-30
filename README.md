@@ -4,7 +4,8 @@ Run each coding agent in its own [Brig](https://github.com/brig-sh/brig)
 microVM, and manage them all from the [Herdr](https://herdr.dev) desktop app.
 
 One key opens a dialog that creates a sandbox for a project, adds it to Herdr
-as a machine, and opens a space on it in the project with Claude Code running.
+as a machine, and opens a space on it in the project, running the profile's
+agent or a shell.
 Another key removes a sandbox. The agent reaches only the host folders and
 credentials Brig names for it: the project you mount, its guest home, and the
 logins you forward.
@@ -26,7 +27,7 @@ terminal app; the two work side by side.
 Before you add it, know that both mods run programs on your computer and read
 nothing outside their own folder except what those programs print:
 
-- `brig` (`agent ls --json`, `policy ls|attach|check|detach`, `run -d`, `ls`, `rm`),
+- `brig` (`agent ls --json`, `agent show --json`, `policy ls|attach|check|detach`, `run -d`, `ls`, `rm`),
 - `hc` (`machine ls|add|rm`; `add` copies `hc` into the guest),
 - `pgrep`, to wait for a `brig exec` to end before removing a sandbox,
 - `setsid` or `perl`, to start a create or remove that outlives the dialog.
@@ -87,9 +88,9 @@ Progress of a create or remove is kept in
 | --- | --- | --- |
 | Profile | The first listed | Every profile `brig agent ls` lists, except unpublished and graphical (`gui`) ones: any with a shell works. Shown only when there is more than one. |
 | Project folder | The focused terminal's folder, or none | Mounted read-write at `/work/<folder name>`. Type one, **Choose…** one, or **None** to mount nothing. |
-| Name | The folder's name, or `scratch` | `[a-z0-9-]`, at most 31 characters. Also the machine's and the space's name. |
+| Name | The folder's name, or `scratch` | `[a-z0-9-]`, at most 31 characters, and not `t` and a digit, which Herdr reads as a terminal's id. Also the machine's and the space's name. |
 | Policy | none | Your policies from `brig policy ls`, bound to this sandbox only. Policies bound to the whole profile apply as well and are listed below. |
-| Claude Code | start it | Starts `claude` in the new space; turn it off for a profile without Claude Code. |
+| Start | The profile's program | The program the profile names (`binary` in `brig agent show <profile>`), such as `claude` or `codex`, or **shell** for a shell instead. Not shown for a `shell` profile, which always opens a shell. |
 
 The suggested folder is the focused terminal's only when that terminal is on
 this computer: a terminal on a sandbox reports whatever folder its guest says.
