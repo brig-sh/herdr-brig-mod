@@ -1,8 +1,8 @@
 # Brig sandboxes
 
 Two dialogs that put each coding agent in its own Brig microVM. **New Brig
-sandbox** asks for a project folder, a name, a policy and whether to start
-Claude Code, then boots the sandbox, adds it as a machine and opens a space on
+sandbox** asks for a project folder, a name, a policy and what to start (the
+profile's agent, such as Claude Code, or a shell), then boots the sandbox, adds it as a machine and opens a space on
 it in the project. **Remove Brig sandbox** lists those sandboxes and removes
 one, machine first.
 
