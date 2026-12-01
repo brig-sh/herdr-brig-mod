@@ -3,6 +3,8 @@
 Run each coding agent in its own [Brig](https://github.com/brig-sh/brig)
 microVM, and manage them all from the [Herdr](https://herdr.dev) desktop app.
 
+![The New Brig sandbox dialog](preview.png)
+
 One key opens a dialog that creates a sandbox for a project, adds it to Herdr
 as a machine, and opens a space on it in the project, running the profile's
 agent or a shell.
