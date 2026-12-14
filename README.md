@@ -21,7 +21,10 @@ terminal app; the two work side by side.
 
 - macOS (Apple Silicon) or Linux with KVM.
 - [Brig](https://github.com/brig-sh/brig) with at least one profile:
-  `brig agent ls` lists them.
+  `brig agent ls` lists them, in a release with session token refresh (the
+  guest asks the broker for a new token when its own expires; version to
+  come). Without it, a terminal opened 12 hours after the sandbox's core
+  started gets an expired token: see [Limits](#limits).
 - The Herdr app, with herdr-core (`hc`) 0.1.22 or later. With herdr-core
   0.1.23 or later, remove any sandbox made before this version of the mods:
   see [Sandboxes made before herdr-core 0.1.23](#sandboxes-made-before-herdr-core-0123).
@@ -212,10 +215,14 @@ app: `brig exec <profile>@<name> -- <command>`, or a shell with
 - **No ssh host.** Unlike herdr-brig, this does not add `herdr+<name>` to
   `~/.ssh/config`, so `ssh`/`scp herdr+<name>` work only if herdr-brig's block
   is there. Use `brig exec` or `brig sh`.
-- **Session tokens.** Each connection is a new `brig exec` with a new session
-  token. A terminal keeps the token it started with. After a broker restart,
-  a running agent gets `401 … the session token was refused`; start it again
-  in a new terminal.
+- **Session tokens.** The broker's session tokens last 12 hours, and a
+  sandbox's terminals inherit the token of the `brig exec` that started its
+  core. Claude Code and git over HTTPS do not depend on it: they ask the
+  broker for a new token when theirs expires or is refused. Tools that read a
+  token only from the environment, such as `gh` (`GH_TOKEN`) and MCP servers,
+  get the core's token, and fail with `401 … the session token was refused`
+  once it expires. Restart the core to give new terminals a new one:
+  `brig -q exec <profile>@<name> -- sh -c '$HOME/.local/bin/herdr-core server restart --fresh'`.
 - **Network.** Under a policy with `egress: default: deny`, the guest reaches
   only the hosts and routes the policy names.
 - **One app.** Machines live in this app's herdr-core. A sandbox made by
