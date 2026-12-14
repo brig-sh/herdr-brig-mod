@@ -21,10 +21,7 @@ terminal app; the two work side by side.
 
 - macOS (Apple Silicon) or Linux with KVM.
 - [Brig](https://github.com/brig-sh/brig) with at least one profile:
-  `brig agent ls` lists them, in a release with session token refresh (the
-  guest asks the broker for a new token when its own expires; version to
-  come). Without it, a terminal opened 12 hours after the sandbox's core
-  started gets an expired token: see [Limits](#limits).
+  `brig agent ls` lists them.
 - The Herdr app, with herdr-core (`hc`) 0.1.22 or later. With herdr-core
   0.1.23 or later, remove any sandbox made before this version of the mods:
   see [Sandboxes made before herdr-core 0.1.23](#sandboxes-made-before-herdr-core-0123).
@@ -217,11 +214,10 @@ app: `brig exec <profile>@<name> -- <command>`, or a shell with
   is there. Use `brig exec` or `brig sh`.
 - **Session tokens.** The broker's session tokens last 12 hours, and a
   sandbox's terminals inherit the token of the `brig exec` that started its
-  core. Claude Code does not depend on it: it asks the broker for a new token
-  when its own expires or is refused. Tools that take their token from the
-  environment, such as git over HTTPS, `gh` (`GH_TOKEN`) and MCP servers, get
-  the core's token, and fail with `401 … the session token was refused` once
-  it expires. Restart the core to give new terminals a new one:
+  core, not one of their own. Once the core is 12 hours old, every program
+  that uses a broker route fails with `401 … the session token was refused`,
+  in terminals already open and in new ones alike. Restart the core to give
+  new terminals a new token:
   `brig -q exec <profile>@<name> -- sh -c '$HOME/.local/bin/herdr-core server restart --fresh'`.
 - **Network.** Under a policy with `egress: default: deny`, the guest reaches
   only the hosts and routes the policy names.
