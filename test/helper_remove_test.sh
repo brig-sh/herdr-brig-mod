@@ -19,8 +19,8 @@ test_list_shows_only_brig_sandboxes() {
 	fake hc machine-ls "$FIX/hc-machine-ls.json"
 	helper list
 	assert_rc 0
+	# cc has the plain via of a machine added before herdr-core 0.1.23.
 	assert_eq "$OUT" "viaspike2	herdr@viaspike2
-cc	claude-code@cc
 api	herdr-team@api"
 }
 

@@ -22,14 +22,16 @@ terminal app; the two work side by side.
 - macOS (Apple Silicon) or Linux with KVM.
 - [Brig](https://github.com/brig-sh/brig) with at least one profile:
   `brig agent ls` lists them.
-- The Herdr app, with herdr-core (`hc`) 0.1.22 or later.
+- The Herdr app, with herdr-core (`hc`) 0.1.22 or later. With herdr-core
+  0.1.23 or later, remove any sandbox made before this version of the mods:
+  see [Sandboxes made before herdr-core 0.1.23](#sandboxes-made-before-herdr-core-0123).
 
 ## What it runs
 
 Before you add it, know that both mods run programs on your computer and read
 nothing outside their own folder except what those programs print:
 
-- `brig` (`agent ls --json`, `agent show --json`, `policy ls|attach|check|detach`, `run -d`, `ls`, `rm`),
+- `brig` (`agent ls --json`, `agent show --json`, `policy ls|attach|check|detach`, `run -d`, `exec` to restart hc's core in a new sandbox, `ls`, `rm`),
 - `hc` (`machine ls|add|rm`; `add` copies `hc` into the guest),
 - `pgrep`, to wait for a `brig exec` to end before removing a sandbox,
 - `setsid` or `perl`, to start a create or remove that outlives the dialog.
@@ -103,7 +105,8 @@ this computer: a terminal on a sandbox reports whatever folder its guest says.
 | --- | --- |
 | Bind policy | `brig policy attach <policy> <profile> -n <name>`, then `brig policy check` |
 | Boot | `brig run -d <profile>@<name> <folder>`, or `--no-project` |
-| Add machine | `hc machine add --via 'brig -q exec <profile>@<name> -- sh -c' --name <name> --install` |
+| Add machine | `hc machine add --via '<via>' --name <name> --install`, where `<via>` is `brig -q exec <profile>@<name> -- sh -c` with a `herdr-core server start` before hc's own command (see below) |
+| Core environment | `brig -q exec <profile>@<name> -- sh -c 'herdr-core server restart --fresh'` |
 | Open space | `space.new` on the machine, in `/work/<folder name>` or `/root` |
 
 About 15 seconds with the image cached. You can close the dialog: the create
@@ -159,6 +162,37 @@ sandbox again if it came back, up to 5 times; after that it gives you the
 
 `brig rm` deletes the guest home. The mounted project stays.
 
+### Sandboxes made before herdr-core 0.1.23
+
+Brig hands a sandbox its variables, such as `ANTHROPIC_BASE_URL` and the
+broker's session token, in the environment of each `brig exec` only. Since
+herdr-core 0.1.23, a core that a connection starts takes a clean login
+environment instead of the one it was started from, so terminals on the
+sandbox lose those variables and Claude Code fails with
+`getaddrinfo EAI_AGAIN api.anthropic.com` or says it is not logged in
+([#1](https://github.com/brig-sh/herdr-brig-mod/issues/1)).
+
+These mods now add the machine with a `--via` that runs
+`herdr-core server start` in the guest first, which keeps the exec's
+environment, and restart the core once with `server restart --fresh` after
+hc installs itself there, since that install leaves a core with the clean
+environment. A machine added by an earlier version still has the plain
+`brig -q exec <profile>@<name> -- sh -c`. Its terminals lack Brig's
+variables, and `ctrl-b shift-m` no longer lists it. Find and remove each one
+by hand, then create it again:
+
+```bash
+hc machine ls --json | grep -o '"name":"[^"]*"[^}]*"target":"brig -q exec [^"]*-- sh -c"'
+hc machine rm <name>
+brig rm <profile>@<name>
+brig policy detach <each policy> <profile> -n <name>   # if you bound one
+```
+
+`brig policy ls` shows the policies bound to `<profile> -n <name>`. Remove the
+machine before the sandbox: Herdr reconnects to a machine it knows, and that
+would boot the sandbox again. `brig rm` deletes the guest home; the mounted
+project stays.
+
 ## Working with a sandbox
 
 Each sandbox is a Herdr machine named after it, and a Brig sandbox
@@ -178,10 +212,13 @@ app: `brig exec <profile>@<name> -- <command>`, or a shell with
 - **No ssh host.** Unlike herdr-brig, this does not add `herdr+<name>` to
   `~/.ssh/config`, so `ssh`/`scp herdr+<name>` work only if herdr-brig's block
   is there. Use `brig exec` or `brig sh`.
-- **Session tokens.** Each connection is a new `brig exec` with a new session
-  token. A terminal keeps the token it started with. After a broker restart,
-  a running agent gets `401 … the session token was refused`; start it again
-  in a new terminal.
+- **Session tokens.** The broker's session tokens last 12 hours, and a
+  sandbox's terminals inherit the token of the `brig exec` that started its
+  core, not one of their own. Once the core is 12 hours old, every program
+  that uses a broker route fails with `401 … the session token was refused`,
+  in terminals already open and in new ones alike. Restart the core to give
+  new terminals a new token:
+  `brig -q exec <profile>@<name> -- sh -c '$HOME/.local/bin/herdr-core server restart --fresh'`.
 - **Network.** Under a policy with `egress: default: deny`, the guest reaches
   only the hosts and routes the policy names.
 - **One app.** Machines live in this app's herdr-core. A sandbox made by
@@ -194,6 +231,11 @@ app: `brig exec <profile>@<name> -- <command>`, or a shell with
 create finished by reopening the dialog, and a remove that kept going after
 its dialog closed and left `brig ls`, `hc machine ls` and the app clean, with
 nothing back after 30 s. See [docs/via-spike.md](docs/via-spike.md).
+
+2026-12-14, brig v0.7.2-dev, hc 0.1.23, macOS arm64: a create and remove
+through the helper, a terminal on the machine with the profile's Brig
+variables, and a core stopped in the guest started again with them by the
+next connection.
 
 ## Development
 

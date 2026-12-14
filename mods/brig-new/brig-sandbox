@@ -26,6 +26,19 @@ NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
 # <app home>/mods/<mod>/brig-sandbox, and that app home matters below.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
+# How hc reaches a sandbox: hc runs `<via> "<line>"`, where <line> ends in
+# `herdr-core connect`. Brig passes the profile's variables (ANTHROPIC_BASE_URL,
+# CLAUDE_CODE_OAUTH_TOKEN, ...) to that one exec only. Since herdr-core 0.1.23 a
+# core that connect starts gets a clean login environment without them, so
+# the via starts the core first with `server start`, which keeps the exec's
+# environment. A running core is left as it is. Before hc is installed there,
+# the start fails quietly and the line reports that hc is missing.
+via_for() {
+	printf '%s' "brig -q exec $1 -- sh -c 'p=\$(command -v herdr-core) || p=\$HOME/.local/bin/herdr-core; \"\$p\" server start >/dev/null 2>&1; exec sh -c \"\$1\"' sh"
+}
+# Run in the guest after hc installs itself there: see job_create.
+CORE_FRESH='p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; exec "$p" server restart --fresh'
+
 die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
 	echo "usage: brig-sandbox profiles | policies <profile> | agent <profile> | check-dir <dir> | list | start create <profile> <name> <dir|-> [<policy>] | start remove <ref> <machine> | progress [<ref>] | ack <ref>" >&2
@@ -495,8 +508,16 @@ job_create() {
 
 	# Not --temp: the app leaves temp machines out.
 	step "Adding machine $name"
-	if ! with_timeout "${BRIG_SANDBOX_ADD_TIMEOUT:-300}" hc machine add --via "brig -q exec $ref -- sh -c" --name "$name" --install --json </dev/null >/dev/null 2>&1; then
+	if ! with_timeout "${BRIG_SANDBOX_ADD_TIMEOUT:-300}" hc machine add --via "$(via_for "$ref")" --name "$name" --install --json </dev/null >/dev/null 2>&1; then
 		undo_create "$profile" "$name" "hc couldn't add $ref as a machine"
+		return 0
+	fi
+	# --install ends with `herdr-core server restart` there, which starts the
+	# core with the clean default environment: the via had no herdr-core to
+	# start yet. Restart it once more from an exec, taking Brig's variables.
+	# Its programs keep running.
+	if ! with_timeout "${BRIG_SANDBOX_ADD_TIMEOUT:-300}" brig -q exec "$ref" -- sh -c "$CORE_FRESH" </dev/null >/dev/null 2>&1; then
+		undo_create "$profile" "$name" "hc couldn't restart its core in $ref with Brig's environment"
 		return 0
 	fi
 	emit "done	$name	$folder"
@@ -518,13 +539,14 @@ undo_create() {
 }
 
 # Prints machine<TAB>ref for each hc machine this created: one reached with
-# --via 'brig -q exec <profile>@<name> -- sh -c'. hc may know it by
-# another name (hc machine rename), so both are given.
+# the via of via_for. hc may know it by another name (hc machine rename), so
+# both are given. Machines added before herdr-core 0.1.23 with the bare
+# 'brig -q exec <ref> -- sh -c' are not listed: see the README to remove them.
 cmd_list() {
 	hc machine ls --json | tr -d '\n' |
 		sed -e 's/^{"machines":\[//' -e 's/\]}$//' -e 's/},{/}\
 {/g' |
-		sed -n 's/.*"name":"\([^"]*\)".*"target":"brig -q exec \([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*\) -- sh -c".*"via":true.*/\1	\2/p'
+		sed -n 's/.*"name":"\([^"]*\)".*"target":"brig -q exec \([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*\) -- sh -c .p=[$](command -v herdr-core) .*"via":true.*/\1	\2/p'
 }
 
 # Succeeds while any `brig exec <ref>` runs, as started by an hc connection.

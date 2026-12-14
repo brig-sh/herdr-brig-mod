@@ -27,7 +27,44 @@ test_create_happy_path() {
 	assert_eq "$c" "brig policy attach devwork herdr -n api
 brig policy check herdr -n api
 brig run -d herdr@api $d
-hc machine add --via brig -q exec herdr@api -- sh -c --name api --install --json"
+hc machine add --via brig -q exec herdr@api -- sh -c 'p=\$(command -v herdr-core) || p=\$HOME/.local/bin/herdr-core; \"\$p\" server start >/dev/null 2>&1; exec sh -c \"\$1\"' sh --name api --install --json
+brig -q exec herdr@api -- sh -c p=\$(command -v herdr-core) || p=\$HOME/.local/bin/herdr-core; exec \"\$p\" server restart --fresh"
+}
+
+test_create_rolls_back_when_core_restart_fails() {
+	export BRIG_SANDBOX_WATCH_SECS=0
+	echo 1 >"$FAKE_DIR/pgrep--f.rc"
+	echo 1 >"$FAKE_DIR/brig-exec.rc"
+	helper start create herdr api -
+	assert_eq "$(wait_job herdr@api)" "error	hc couldn't restart its core in herdr@api with Brig's environment. Nothing was left behind."
+}
+
+# Runs the via as hc does, `sh -c "<via> \"$1\"" sh <line>`, with a brig that
+# runs what follows `--` and a herdr-core that logs its arguments. The line
+# is the shape of hc's own: single quotes, double quotes and $.
+via_run() {
+	eval "$(sed -n '/^via_for()/,/^}/p' "$HELPER")"
+	mkdir -p "$T/bin"
+	printf '#!/bin/sh\nshift 4\nexec "$@"\n' >"$T/bin/brig"; chmod +x "$T/bin/brig"
+	local line='sh -c '"'"'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x "$p" ] || { echo "hc missing" >&2; exit 127; }; exec "$p" connect'"'"
+	OUT=$(PATH="$T/bin:/usr/bin:/bin" sh -c "$(via_for herdr@api) \"\$1\"" sh "$line" 2>"$T/err") && RC=0 || RC=$?
+	ERR=$(cat "$T/err")
+}
+
+test_via_starts_core_before_hcs_line() {
+	mkdir -p "$HOME/.local/bin"
+	printf '#!/bin/sh\necho "$*" >>"$FAKE_DIR/core.log"\n' >"$HOME/.local/bin/herdr-core"
+	chmod +x "$HOME/.local/bin/herdr-core"
+	via_run
+	assert_rc 0
+	assert_eq "$(cat "$FAKE_DIR/core.log")" "server start
+connect"
+}
+
+test_via_without_hc_reports_hcs_own_error() {
+	via_run
+	assert_rc 127
+	assert_eq "$ERR" "hc missing"
 }
 
 test_create_records_steps() {
