@@ -76,7 +76,12 @@ row `selected`. Confirming shows "Remove claude-code@api?", what it deletes in
   `done\t<machine>\t<folder>`, `removed` or `error\t<reason>`, in
   `$XDG_STATE_HOME/brig-sandbox/<ref>.status`.
 - Create: `brig policy attach` + `brig policy check`, `brig run -d`,
-  `hc machine add --via 'brig -q exec <ref> -- sh -c' --name <name> --install`.
+  `hc machine add --via "$(via_for <ref>)" --name <name> --install`. The via
+  runs `herdr-core server start` in the guest before hc's line, so the core
+  keeps the exec's Brig variables (herdr-core 0.1.23 starts a core from a
+  clean login environment otherwise). The `--install` restarts the core
+  without them, so `brig -q exec <ref> -- sh -c '… server restart --fresh'`
+  follows.
   Remove: `hc machine rm`, then `brig rm` with a wait for `brig exec`
   processes and a 15 s watch of `brig ls`, up to 5 times, then
   `brig policy detach`.
