@@ -217,11 +217,11 @@ app: `brig exec <profile>@<name> -- <command>`, or a shell with
   is there. Use `brig exec` or `brig sh`.
 - **Session tokens.** The broker's session tokens last 12 hours, and a
   sandbox's terminals inherit the token of the `brig exec` that started its
-  core. Claude Code and git over HTTPS do not depend on it: they ask the
-  broker for a new token when theirs expires or is refused. Tools that read a
-  token only from the environment, such as `gh` (`GH_TOKEN`) and MCP servers,
-  get the core's token, and fail with `401 … the session token was refused`
-  once it expires. Restart the core to give new terminals a new one:
+  core. Claude Code does not depend on it: it asks the broker for a new token
+  when its own expires or is refused. Tools that take their token from the
+  environment, such as git over HTTPS, `gh` (`GH_TOKEN`) and MCP servers, get
+  the core's token, and fail with `401 … the session token was refused` once
+  it expires. Restart the core to give new terminals a new one:
   `brig -q exec <profile>@<name> -- sh -c '$HOME/.local/bin/herdr-core server restart --fresh'`.
 - **Network.** Under a policy with `egress: default: deny`, the guest reaches
   only the hosts and routes the policy names.
